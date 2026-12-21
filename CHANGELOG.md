@@ -6,6 +6,9 @@ Settings > About shows it for each slot.
 
 ## Unreleased (fork valinet/nbt-android-auto)
 
+- Android Auto with the car's GPS: a standing car keeps its position on the phone past 30 s, with speed 0 (the car's GPS
+  gives no new line then), and a car that stopped is no longer sent at the speed of its last line: host; car on one F10
+  (original NBT, 6WB) on an older test/next (the position stayed while standing), not tried on this version.
 - Android Auto with the car's GPS: the heading is read as CarPlay's is, checked against the way driven, and no longer
   sent as degrees (up to 105 degrees off); one `AA_GPS` log line says how the car counts it, never a heading: host, not
   driven on this version.

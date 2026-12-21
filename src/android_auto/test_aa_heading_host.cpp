@@ -287,6 +287,165 @@ static void random_drives()
     check(what, g_apart == before);
 }
 
+// the session once a second (aa_position_step) with made-up lines and vehicle files: a car that stands keeps its
+// position past 30 s with speed 0, a car that moves or one not known does not
+struct Session {
+    aa_position p;
+    int v[7], bearing, has;
+    const char* log;
+    void start() { aa_position_init(&p); }
+    int step(const char* line, long long mtime, int fresh, const char* vehicle, long long now)
+    {
+        return aa_position_step(&p, line, mtime, fresh, vehicle, now, v, &bearing, &has, &log);
+    }
+};
+
+static bool said(const char* log, const char* what)
+{
+    return log && !strcmp(log, what);
+}
+
+static void parked()
+{
+    static const char L[] = "444000000 261000000 8000 270000000 1 12000 1\n",
+                      L2[] = "444000100 261000100 0 270000000 1 12000 1\n",
+                      STANDS[] = "p 5000\ng 4500 D\ns 4000 8000\ns 6000 0\n",   // stopped 1 s after the line: 8 m
+                      MOVES[] = "p 5000\ns 4000 15000\n",
+                      LOST[] = "p 5000\ns 4000 15000\ns 30000 0\n",              // no GPS for 25 s at 15 m/s, then stops
+                      BEFORE[] = "p 5000\ng 4500 D\ns 4000 8000\n",              // no speed since the line
+                      ENTER[] = "the car stands: its last position goes out held past 30 s, with speed 0",
+                      FOUND[] = "the car stands: its last position goes out held past 30 s, with speed 0 (found old at "
+                                "the start)";
+    Session S;
+    int b0, i;
+    char veh[800];
+
+    S.start();
+    check("a line in time, no speed since: sent as it is", S.step(L, 100, 1, BEFORE, 5500) && S.v[2] == 8000 &&
+                                                             S.v[0] == 444000000 && S.has && !S.log);
+    b0 = S.bearing;
+    check("the same line in time, the car stopped since: speed 0 sent", S.step(L, 100, 1, STANDS, 6500) &&
+                                                                         S.v[2] == 0 && S.bearing == b0 && !S.log &&
+                                                                         !S.p.held);
+    check("... a newer speed of a moving car: that one", S.step(L, 100, 1, "p 5000\ns 4000 8000\ns 6000 12000\n", 7000) &&
+                                                         S.v[2] == 12000 && S.bearing == b0);
+    check("... the vehicle file not readable: the line's own", S.step(L, 100, 1, "", 7200) && S.v[2] == 8000 &&
+                                                               S.step(L, 100, 1, "p 5000\ns 6000 0", 7300) &&
+                                                               S.v[2] == 8000);
+    check("the same line in time again: as it is", S.step(L, 100, 1, STANDS, 7500) && S.v[2] == 0 && S.bearing == b0 &&
+                                                   !S.log && !S.p.held);
+    aa_heading h0 = S.p.h;
+    check("standing, the line old: held, speed 0 (not the line's), the same position and heading, said",
+          S.step(L, 100, 0, STANDS, 40000) && S.v[2] == 0 && S.v[0] == 444000000 && S.v[1] == 261000000 &&
+          S.v[5] == 12000 && S.v[6] == 1 && S.has && S.bearing == b0 && said(S.log, ENTER));
+    check("held: said once only", S.step(L, 100, 0, STANDS, 41000) && S.v[2] == 0 && S.bearing == b0 && !S.log);
+    check("held: the repeats do not reach the heading reading", !memcmp(&h0, &S.p.h, sizeof(h0)));
+    check("an hour after the car's last record: still held", S.step(L, 100, 0, STANDS, 6000 + AH_HOLD_MS) && !S.log);
+    check("... longer: not trusted any more, said",
+          !S.step(L, 100, 0, STANDS, 6001 + AH_HOLD_MS) &&
+          said(S.log, "the held position ends: nothing new from the car for an hour"));
+    check("... and nothing again, nothing said", !S.step(L, 100, 0, STANDS, 7000 + AH_HOLD_MS) && !S.log);
+
+    S.start();
+    S.step(L, 100, 1, STANDS, 6500);
+    S.step(L, 100, 0, STANDS, 40000);
+    snprintf(veh, sizeof(veh), "%ss 41500 1500\n", STANDS);
+    check("held, then the car moves: nothing, said", !S.step(L, 100, 0, veh, 42000) &&
+                                                     said(S.log, "the held position ends: the car moves"));
+    check("... and nothing again, nothing said", !S.step(L, 100, 0, veh, 43000) && !S.log);
+    snprintf(veh, sizeof(veh), "%ss 41500 1500\ns 43000 0\n", STANDS);   // 2 m more
+    check("a few metres and standing again: held again", S.step(L, 100, 0, veh, 44000) && S.v[2] == 0 &&
+                                                         said(S.log, ENTER));
+    check("a new line during the hold: sent as it is, read for the heading, said",
+          S.step(L2, 150, 1, veh, 45000) && S.v[0] == 444000100 && S.v[2] == 0 && S.has &&
+          said(S.log, "the held position ends: a new position") && !S.p.held && !strcmp(S.p.line, L2));
+    check("... and the new one in time: as it is", S.step(L2, 150, 1, veh, 46000) && !S.log && !S.p.held);
+    S.step(L2, 150, 0, veh, 80000);
+    check("held again: the line gone, said", S.p.held && !S.step("", -1, 0, "", 81000) &&
+                                            said(S.log, "the held position ends: the line is gone"));
+
+    S.start();
+    S.step(L, 100, 1, MOVES, 6500);
+    check("moving, the line old: nothing, as before", !S.step(L, 100, 0, MOVES, 40000) && !S.log && !S.p.held);
+    S.start();
+    S.step(L, 100, 1, LOST, 6500);
+    check("the GPS lost while driving, then a stop: nothing", !S.step(L, 100, 0, LOST, 40000) && !S.log);
+    S.start();
+    check("the session starts with an old line, the car standing: held, speed 0, read for the heading, said",
+          S.step(L, 100, 0, STANDS, 40000) && S.v[2] == 0 && S.v[0] == 444000000 && S.has && said(S.log, FOUND) &&
+          S.p.held && !strcmp(S.p.line, L));
+    check("... the same line once more: held, nothing said", S.step(L, 100, 0, STANDS, 41000) && S.v[2] == 0 && !S.log);
+    S.start();
+    check("the session starts with an old line, the car moving: nothing", !S.step(L, 100, 0, MOVES, 40000) && !S.log &&
+                                                                            !S.p.held && !S.p.line[0]);
+    S.start();
+    check("... the GPS lost, then a stop: nothing", !S.step(L, 100, 0, LOST, 40000) && !S.log && !S.p.held);
+    S.start();
+    check("... the line written ahead of this clock: nothing",
+          !S.step(L, 100, 0, "p 90000\ns 4000 0\n", 40000) && !S.log && !S.p.held);
+    check("... a speed ahead of this clock: nothing", !S.step(L, 100, 0, "p 5000\ns 90000 0\n", 40000) && !S.p.held);
+    {
+        int k = snprintf(veh, sizeof(veh), "p 5000\n");
+        for (i = 0; i < AH_FEED_SPEEDS; ++i)
+            k += snprintf(veh + k, sizeof(veh) - k, "s %d 0\n", 6000 + i * 100);
+        check("... more speeds since the line than the file keeps: nothing", !S.step(L, 100, 0, veh, 40000) &&
+                                                                              !S.p.held);
+    }
+    S.start();
+    check("parked since the start, the line before the car's first speed (0): held",
+          S.step("444000000 261000000 -1 270000000 1 12000 1\n", 100, 0, "p 5000\ns 6000 0\ns 9000 0\n", 40000) &&
+          S.v[2] == 0 && said(S.log, FOUND));
+    S.start();
+    S.step(L, 100, 1, STANDS, 6500);
+    S.step(L, 100, 0, STANDS, 40000);
+    check("held, another line found old: the hold ends, said",
+          !S.step(L2, 150, 0, STANDS, 41000) && said(S.log, "the held position ends: a new position") && !S.p.held);
+    check("... that line held in the next second", S.step(L2, 150, 0, STANDS, 42000) && said(S.log, FOUND) &&
+                                                   !strcmp(S.p.line, L2));
+    S.step(L2, 150, 1, STANDS, 43000);
+    check("held, the line in time again (a clock set back): it ends, said",
+          said(S.log, "the held position ends: the line is in time again") && !S.p.held);
+
+    static const char* const bad[] = {"", "\n", "nothing of ours\n", "p 5000\ns 6000 0", "p 5000\n", "s 6000 0\n",
+                                      "p 5000\ns 4000 8000\ns 3000 0\n", "p 5000\ns 4000 -5\ns 6000 0\n"};
+    for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); ++i) {
+        char what[120];
+        S.start();
+        S.step(L, 100, 1, bad[i], 6500);
+        snprintf(what, sizeof(what), "vehicle file %d not known: nothing past 30 s", i);
+        check(what, !S.step(L, 100, 0, bad[i], 40000) && !S.log);
+        S.start();
+        S.step(L, 100, 1, STANDS, 6500);
+        S.step(L, 100, 0, STANDS, 40000);
+        snprintf(what, sizeof(what), "vehicle file %d not known during the hold: it ends, said", i);
+        check(what, !S.step(L, 100, 0, bad[i], 41000) &&
+                    said(S.log, "the held position ends: the car's speed is not known"));
+    }
+
+    check("standing: AH_STANDS", aa_heading_stands(STANDS, 40000, 8000) == AH_STANDS);
+    check("stopped before the line: driven 0", aa_heading_stands("s 4000 0\np 5000\n", 40000, 0) == AH_STANDS);
+    check("the newest speed not 0: moves", aa_heading_stands(MOVES, 40000, 15000) == AH_MOVES);
+    check("26 m after the line: moves", aa_heading_stands("p 5000\ns 4000 26000\ns 6000 0\n", 40000, 26000) == AH_MOVES);
+    check("24 m after the line: stands", aa_heading_stands("p 5000\ns 4000 24000\ns 6000 0\n", 40000, 24000) == AH_STANDS);
+    check("a time ahead of this clock: not known", aa_heading_stands(STANDS, 3000, 8000) == AH_NOT_KNOWN);
+    check("the line before every sample: its own speed",
+          aa_heading_stands("p 5000\ns 6000 0\n", 40000, 3000) == AH_STANDS &&
+          aa_heading_stands("p 5000\ns 6000 0\n", 40000, 30000) == AH_MOVES);
+    check("the line before every sample, its speed not known: stands only if every speed since is 0",
+          aa_heading_stands("p 5000\ns 6000 0\n", 40000, -1) == AH_STANDS &&
+          aa_heading_stands("p 5000\ns 6000 0\ns 7000 0\n", 40000, -1) == AH_STANDS &&
+          aa_heading_stands("p 5000\ns 6000 3000\ns 7000 0\n", 40000, -1) == AH_NOT_KNOWN);
+    check("the speed to send", aa_heading_speed(STANDS, 8000) == 0 && aa_heading_speed(BEFORE, 8000) == 8000 &&
+                               aa_heading_speed("p 5000\ns 4000 0\ns 6000 7000\n", -1) == 7000 &&
+                               aa_heading_speed("", 8000) == 8000 && aa_heading_speed("s 6000 0\n", 8000) == 8000 &&
+                               aa_heading_speed("nothing of ours\n", -1) == -1);
+    int k = snprintf(veh, sizeof(veh), "p 5000\n");
+    for (i = 0; i < AH_FEED_SPEEDS; ++i)
+        k += snprintf(veh + k, sizeof(veh) - k, "s %d %d\n", 6000 + i * 100, i == AH_FEED_SPEEDS - 1 ? 0 : 100);
+    check("as many changes as the file keeps, all after the line: not known",
+          aa_heading_stands(veh, 40000, 0) == AH_NOT_KNOWN);
+}
+
 int main()
 {
     modes();
@@ -296,6 +455,7 @@ int main()
     unknown();
     jumps();
     random_drives();
+    parked();
     check("nbt_carplay took the same way of counting and course at every line", g_apart == 0);
     printf("%s: %d checks%s\n", g_failed ? "FAILED" : "passed", g_checks, g_failed ? "" : ", every one");
     return g_failed;

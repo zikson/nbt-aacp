@@ -149,6 +149,179 @@ static inline int aa_heading_reverse(const char* vehicle)
     return 0;
 }
 
+/* A standing car: the plugin writes its line only when the car's GPS values change, so a car that stands gets no new
+ * line and the last one goes old after 30 s. The plugin's /fs/ram3/nbt-aa-vehicle (vehicle_feed.hpp) says whether it
+ * stands: "p <ms>" when the line was written, "s <ms> <mm/s>" the last AH_FEED_SPEEDS changes of the car's speed, the
+ * oldest first, written at each change only (so the newest can be hours old in a parked car), times CLOCK_MONOTONIC ms
+ * as now_ms() here (the file is in RAM: this boot's). The car stands where the line put it when the newest speed is 0
+ * and the speeds since the line was written add up to less than AH_HOLD_M (the end of braking; not a stop after the GPS
+ * was lost while driving). */
+enum {
+    AH_HOLD_M = 25,            /* driven since the line, at most */
+    AH_HOLD_MS = 3600000,      /* nothing new in the vehicle file for this long: not trusted any more */
+    AH_FEED_SPEEDS = 16,       /* vehicle_feed.hpp kSpeeds */
+    AH_FEED_LINES = 40
+};
+enum { AH_STANDS, AH_MOVES, AH_NOT_KNOWN, AH_QUIET };
+
+struct ah_feed {
+    long long line_at, newest, ms[AH_FEED_LINES];   /* line_at: "p", < 0 none; newest: the newest record of any kind */
+    long mm[AH_FEED_LINES];
+    unsigned n;
+};
+
+/* the vehicle file's text: 1 = in its format (whole lines, the speeds in order), 0 = not */
+static inline int ah_feed_read(const char* vehicle, struct ah_feed* f)
+{
+    const char* p = vehicle;
+    const char* e;
+    long long at = -1;
+    long speed;
+    char g;
+    f->line_at = f->newest = -1;
+    f->n = 0;
+    for (; p && *p; p = e + 1) {
+        if ((e = strchr(p, '\n')) == 0)
+            return 0;   /* cut short: the plugin writes whole lines */
+        if (e == p)
+            continue;
+        if (*p == 'p' && sscanf(p, "p %lld", &at) == 1)
+            f->line_at = at;
+        else if (*p == 's' && sscanf(p, "s %lld %ld", &at, &speed) == 2 && f->n < AH_FEED_LINES && speed >= 0 &&
+                 (f->n == 0 || at > f->ms[f->n - 1])) {
+            f->ms[f->n] = at;
+            f->mm[f->n++] = speed;
+        } else if (!(*p == 'g' && sscanf(p, "g %lld %c", &at, &g) == 2))
+            return 0;
+        if (at > f->newest)
+            f->newest = at;
+    }
+    return 1;
+}
+
+/* vehicle: the file's text ("" none); now: monotonic ms; line_mm_s: the line's own speed (mm/s, < 0 not known), the
+ * speed when it was written. AH_STANDS, AH_MOVES, AH_NOT_KNOWN (no file, no "p", no speeds, not our format, more changes
+ * since the line than the file keeps, a time ahead of now) or AH_QUIET (no record for AH_HOLD_MS). */
+static inline int aa_heading_stands(const char* vehicle, long long now, int line_mm_s)
+{
+    struct ah_feed f;
+    unsigned i, j;
+    long long at;
+    long speed;
+    double driven = 0;
+    if (!ah_feed_read(vehicle, &f) || f.line_at < 0 || f.n == 0)
+        return AH_NOT_KNOWN;
+    if (f.mm[f.n - 1] != 0)
+        return AH_MOVES;
+    if (f.newest > now + 2000)
+        return AH_NOT_KNOWN;   /* not this clock */
+    if (now - f.newest > AH_HOLD_MS)
+        return AH_QUIET;
+    for (i = 0; i < f.n && f.ms[i] <= f.line_at; ++i)
+        ;
+    if (i == 0 && f.n >= AH_FEED_SPEEDS)
+        return AH_NOT_KNOWN;   /* the speed when the line was written: not in the file */
+    if (i == 0 && line_mm_s < 0) {
+        /* the line came before the car's first speed (at the start): every speed since 0, the car stands */
+        for (j = 0; j < f.n; ++j)
+            if (f.mm[j] != 0)
+                return AH_NOT_KNOWN;
+        return AH_STANDS;
+    }
+    speed = i ? f.mm[i - 1] : line_mm_s;
+    for (at = f.line_at; i < f.n; ++i) {
+        driven += (double)speed * (double)(f.ms[i] - at) / 1000.0;   /* mm */
+        speed = f.mm[i];
+        at = f.ms[i];
+    }
+    return driven < AH_HOLD_M * 1000.0 ? AH_STANDS : AH_MOVES;
+}
+
+/* the speed to send with the line (mm/s): the car's newest from the vehicle file when it changed after the line was
+ * written (a car that stopped is not sent at the line's speed), else the line's own */
+static inline int aa_heading_speed(const char* vehicle, int line_mm_s)
+{
+    struct ah_feed f;
+    return ah_feed_read(vehicle, &f) && f.line_at >= 0 && f.n && f.ms[f.n - 1] > f.line_at ? (int)f.mm[f.n - 1] :
+                                                                                             line_mm_s;
+}
+
+/* the session's car position: the line taken last, and whether it goes out held */
+struct aa_position {
+    struct aa_heading h;
+    long long mtime;           /* the line taken last: its file time and text; "" none in this session */
+    char line[128];
+    int held;
+};
+
+static inline void aa_position_init(struct aa_position* s)
+{
+    memset(s, 0, sizeof(*s));
+    aa_heading_init(&s->h);
+}
+
+/* Once a second. text: the plugin's line ("" none), mtime its file time, fresh: at most 30 s old; vehicle: the
+ * vehicle file's text ("" none); now: monotonic ms. Returns 1 with the seven numbers to send in v and the bearing in
+ * *bearing_e6 / *has, 0 = nothing to send. A new line goes to aa_heading_line (with its own numbers), once; the line
+ * taken goes out again while in time (the bearing as between lines), with the car's newer speed (aa_heading_speed);
+ * once old only while the car stands (aa_heading_stands), held, with speed 0. A line found old (at the session's start)
+ * is taken only so. *log: a line for the log when the hold starts or ends, else 0; never a value. */
+static inline int aa_position_step(struct aa_position* s, const char* text, long long mtime, int fresh,
+                                   const char* vehicle, long long now, int v[7], int* bearing_e6, int* has,
+                                   const char** log)
+{
+    static const char* const why[] = {"", "the held position ends: the car moves",
+                                      "the held position ends: the car's speed is not known",
+                                      "the held position ends: nothing new from the car for an hour"};
+    const int ok = sscanf(text, "%d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7;
+    const int same = ok && mtime == s->mtime && !strcmp(text, s->line);
+    int r;
+    *log = 0;
+    *has = 0;
+    *bearing_e6 = 0;
+    if (s->held && (!same || fresh)) {
+        s->held = 0;
+        *log = !ok ? "the held position ends: the line is gone" : !same ? "the held position ends: a new position" :
+                     "the held position ends: the line is in time again";
+    }
+    if (!ok)
+        return 0;
+    if (fresh) {
+        if (same)
+            *has = aa_heading_bearing(&s->h, bearing_e6);
+        else {
+            s->mtime = mtime;
+            snprintf(s->line, sizeof(s->line), "%s", text);
+            *has = aa_heading_line(&s->h, now, v, aa_heading_reverse(vehicle), bearing_e6);
+        }
+        v[2] = aa_heading_speed(vehicle, v[2]);
+        return 1;
+    }
+    r = aa_heading_stands(vehicle, now, v[2]);
+    if (r != AH_STANDS) {
+        if (s->held) {
+            s->held = 0;
+            *log = why[r];
+        }
+        return 0;
+    }
+    if (!same) {
+        if (*log)
+            return 0;   /* a hold just ended: one change a second, this line in the next */
+        s->mtime = mtime;
+        snprintf(s->line, sizeof(s->line), "%s", text);
+        *has = aa_heading_line(&s->h, now, v, aa_heading_reverse(vehicle), bearing_e6);
+        s->held = 1;
+        *log = "the car stands: its last position goes out held past 30 s, with speed 0 (found old at the start)";
+    } else if (!s->held) {
+        s->held = 1;
+        *log = "the car stands: its last position goes out held past 30 s, with speed 0";
+    }
+    v[2] = 0;
+    *has = aa_heading_bearing(&s->h, bearing_e6);
+    return 1;
+}
+
 /* For the log, never a heading: 1 with a line in out when the way of counting is first settled (AH_CHECKS pieces)
  * or changed since *said (-1 at the start). */
 static inline int aa_heading_said(const struct aa_heading* h, int* said, char* out, unsigned size)

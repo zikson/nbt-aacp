@@ -850,47 +850,43 @@ int car_night()
 // LOCATION sensor and sends it once the phone has started it. The line's heading is the car's number taken as degrees:
 // it is read the way that fits the way driven, as nbt_carplay does (aa_heading.h); the gear for that comes from the
 // plugin's /fs/ram3/nbt-aa-vehicle. The log says how it is read when that is settled and when it changes, never a
-// heading.
+// heading. The speed sent is the car's newest from that file when it changed after the line. A standing car gets no
+// new line: past 30 s the last line goes on out, with speed 0, while the same file says the car stands where the line
+// put it, also one found old at the start (aa_position_step); one AA_GPS line when that starts and one when it ends,
+// never a position.
 struct CarHeading {
-    aa_heading h;
+    aa_position p;
     int said;
-    time_t mtime;
-    char line[128];
-    CarHeading() : said(-1), mtime(0) { aa_heading_init(&h); line[0] = 0; }
+    CarHeading() : said(-1) { aa_position_init(&p); }
 };
 CarHeading g_heading;
 
 void car_position(nbt::AASession& session)
 {
-    const int fd = open("/fs/ram3/nbt-aa-gps", O_RDONLY);
-    if (fd < 0)
-        return;
     struct stat st;
-    char b[128];
-    int v[7];
-    const ssize_t n = fstat(fd, &st) == 0 && time(0) - st.st_mtime <= 30 ? read(fd, b, sizeof(b) - 1) : 0;
-    close(fd);
+    char b[128], g[800];
+    int v[7], bearing = 0, has = 0;
+    const char* log = 0;
+    const int fd = open("/fs/ram3/nbt-aa-gps", O_RDONLY);
+    const bool known = fd >= 0 && fstat(fd, &st) == 0;
+    const ssize_t n = known ? read(fd, b, sizeof(b) - 1) : 0;
+    if (fd >= 0)
+        close(fd);
     b[n > 0 ? n : 0] = 0;
-    if (sscanf(b, "%d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) != 7)
-        return;
-    int bearing = 0;
-    bool has = false;
-    if (st.st_mtime != g_heading.mtime || strcmp(b, g_heading.line)) {   // a new line (read once a second)
-        char g[800];
-        const int vfd = open("/fs/ram3/nbt-aa-vehicle", O_RDONLY);
-        const ssize_t gn = vfd >= 0 ? read(vfd, g, sizeof(g) - 1) : 0;
-        if (vfd >= 0)
-            close(vfd);
-        g[gn > 0 ? gn : 0] = 0;
-        g_heading.mtime = st.st_mtime;
-        snprintf(g_heading.line, sizeof(g_heading.line), "%s", b);
-        has = aa_heading_line(&g_heading.h, now_ms(), v, aa_heading_reverse(g), &bearing) != 0;
-        char t[160];
-        if (aa_heading_said(&g_heading.h, &g_heading.said, t, sizeof(t)))
-            printf("AA_GPS %s\n", t);
-    } else
-        has = aa_heading_bearing(&g_heading.h, &bearing) != 0;
-    session.postLocation(v[0], v[1], v[2], bearing, has, v[5], v[6] != 0);
+    const int vfd = n > 0 ? open("/fs/ram3/nbt-aa-vehicle", O_RDONLY) : -1;   // read once a second
+    const ssize_t gn = vfd >= 0 ? read(vfd, g, sizeof(g) - 1) : 0;
+    if (vfd >= 0)
+        close(vfd);
+    g[gn > 0 ? gn : 0] = 0;
+    const bool sent = aa_position_step(&g_heading.p, b, known ? (long long)st.st_mtime : -1,
+                                       known && time(0) - st.st_mtime <= 30, g, now_ms(), v, &bearing, &has, &log) != 0;
+    if (log)
+        printf("AA_GPS %s\n", log);
+    char t[160];
+    if (aa_heading_said(&g_heading.p.h, &g_heading.said, t, sizeof(t)))
+        printf("AA_GPS %s\n", t);
+    if (sent)
+        session.postLocation(v[0], v[1], v[2], bearing, has != 0, v[5], v[6] != 0);
 }
 
 bool allowed_key(unsigned k)
