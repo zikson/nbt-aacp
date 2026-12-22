@@ -255,7 +255,7 @@ Options marked **\*** only take effect after the NBT reboots (**Advanced** > **R
 
 | Option | What it does | Default |
 |---|---|---|
-| Forward buttons | While a phone is connected, <kbd>MEDIA</kbd>, <kbd>TEL</kbd> or <kbd>NAV</kbd> open the phone's music, phone or navigation app instead of iDrive's. <kbd>TEL</kbd> only when no phone is connected to iDrive over Bluetooth. | None |
+| Forward buttons | While a phone is connected, <kbd>MEDIA</kbd>, <kbd>TEL</kbd> or <kbd>NAV</kbd> open the phone's music, phone or navigation app instead of iDrive's. <kbd>TEL</kbd> only when no phone is connected to iDrive over Bluetooth; with "TEL also with phone in iDrive (Android Auto)" ticked as well, Android Auto gets <kbd>TEL</kbd> also when one is, except during a call. | None |
 | Hold voice button for Siri / Assistant | Holding the voice button on the steering wheel starts Siri or Google Assistant. Off: it stays BMW voice control. | On |
 | Phone key shows Favourites first | With Bluetooth off, the <kbd>PHONE</kbd> button shows the iPhone's favourites first in the instrument cluster. | Off |
 | BMW app icon opens favourite 8 | The car icon in CarPlay / Android Auto presses favourite button 8 instead of opening iDrive's menu. | Off |

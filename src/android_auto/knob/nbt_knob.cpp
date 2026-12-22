@@ -128,6 +128,7 @@
 #include "bt_start.hpp"
 #include "ctrl_sources.hpp"
 #include "bt_user.hpp"
+#include "tel_forward.hpp"
 #define printf stamped
 
 namespace {
@@ -1481,6 +1482,10 @@ bool telModeOn() { return g_telMode; }
 // soon as our page loses the focus (iDrive's history goes straight back to CarPlay); hidden "3", MENU, then the show
 // request. Not car-tested.
 const char* const kTelToCp = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/tel-to-carplay";
+// "TEL also with phone in iDrive (Android Auto)" (Forward buttons, under the TEL row, only with it ticked; 2026-12-22):
+// in an Android Auto session TEL is forwarded also while a telephone is connected in iDrive, except during a call in
+// the car (tel_forward.hpp). Not yet tried in a car.
+const char* const kTelAaWithPhone = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/tel-aa-with-phone";
 // "Forward buttons" (Buttons > its page: MEDIA, TEL, NAV; media-to-phone,
 // tel-to-carplay, nav-to-phone; user 2026-12-06; TEL and NAV were Advanced rows of their own before). With a session,
 // the key opens the phone's own app at once, as OrpheeGT's build does:
@@ -2217,6 +2222,13 @@ void callState(int call, bool other) {
                g_lastSource < 0 ? 0xFF : g_lastSource, st);
     }
     pthread_mutex_unlock(&g_voiceMx);
+}
+// a call in the car (from its call connection until 2 s after it is gone, see callOver): for TEL forwarding
+bool carCallActive() {
+    pthread_mutex_lock(&g_voiceMx);
+    const bool active = g_callActive;
+    pthread_mutex_unlock(&g_voiceMx);
+    return active;
 }
 
 
@@ -3313,16 +3325,26 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
     }
     // "Forward to CarPlay / Android Auto" (see redirectKey): the controller's MEDIA, TEL (bit 40, "MAP" in
     // ccs_decoder's names; car 2026-12-03: on this controller the key after NAV is TEL, the one called COM is RADIO;
-    // forwarded only when no telephone is connected in iDrive) and NAV open the phone's own app instead of iDrive's
+    // forwarded only when no telephone is connected in iDrive, or in an Android Auto session without a call in the car
+    // with kTelAaWithPhone ticked too: tel_forward.hpp) and NAV open the phone's own app instead of iDrive's
     if (!ev.keycode && ev.kind == 1 && ev.down && !ev.cancel) {
         if (!strcmp(ev.what, "MEDIA") && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/media-to-phone", F_OK) == 0 &&
             redirectKey("MEDIA", nbt::AAK_MEDIA)) return;
         if (!strcmp(ev.what, "MAP") && access(kTelToCp, F_OK) == 0) {
-            if (idriveTelephoneConnected()) {
+            const bool tel = idriveTelephoneConnected();
+            const bool withPhone = tel && access(kTelAaWithPhone, F_OK) == 0;
+            const bool session = withPhone && sessionRunning();
+            const telfwd::Decision d = telfwd::decide(true, withPhone, tel, session, session && carPlaySession(),
+                                                      session && carCallActive());
+            if (d == telfwd::kTelephone) {
                 printf("[Forward] TEL: telephone connected in iDrive (%d/%d), leaving TEL to iDrive\n",
                        (int)g_telLive[1], (int)g_telLive[2]);
-            } else if (redirectKey("TEL", nbt::AAK_TEL)) {
-                return;
+            } else if (d == telfwd::kCall) {
+                printf("[Forward] TEL: a call in the car, leaving TEL to iDrive\n");
+            } else if (d == telfwd::kForward) {
+                if (tel) printf("[Forward] TEL: telephone connected in iDrive (%d/%d), Android Auto: forwarded\n",
+                                (int)g_telLive[1], (int)g_telLive[2]);
+                if (redirectKey("TEL", nbt::AAK_TEL)) return;
             }
         }
         if (!strcmp(ev.what, "NAV") && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/nav-to-phone", F_OK) == 0 &&

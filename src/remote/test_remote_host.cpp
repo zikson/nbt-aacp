@@ -698,6 +698,9 @@ static void testMenu() {
           on6wa.find("\"hidden\":[2012]") != string::npos && on6wb.find("\"hidden\":[2000,2003,3400,3403]") != string::npos);
     check("the slots", j.find("Slot A: empty") != string::npos && j.find("\"1046\":\"Reboot and use slot B\"") != string::npos && j.find("\"1098\"") == string::npos);
     check("a box whose file means off", menu::act(702, 0, false, 'a') == menu::kDone && Has::f(pkg + "/gate-on") && menu::act(702, 1, false, 'a') == menu::kDone && !Has::f(pkg + "/gate-on"));
+    check("TEL also with phone in iDrive", j.find("\"3901\":0") != string::npos && menu::act(3901, 1, false, 'a') == menu::kDone &&
+          Has::f(pkg + "/tel-aa-with-phone") && menu::json('a').find("\"3901\":1") != string::npos &&
+          menu::act(3901, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/tel-aa-with-phone"));
     menu::act(714, 1, false, 'a');
     check("the large overlay", theFile(pkg + "/decoder.panelsize") == "full\n" && menu::json('a').find("\"714\":1") != string::npos);
     update::put(ram + "/nbt-aa-panel-off", "", 0644);

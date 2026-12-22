@@ -231,7 +231,10 @@ unsigned holdText(unsigned text) {
 //       2026-12-03, user: the CarPlay-only call mode and no natp shim, from the next boot; boot.sh), Forward buttons:
 //       None / MEDIA, TEL ... (its text by the ticks; page 50, 2026-12-06 / 2026-12-08: [ ] MEDIA opens
 //       current music app (media-to-phone), [ ] TEL opens Phone app when no telephone in iDrive (tel-to-carplay),
-//       [ ] NAV opens current navigation app (nav-to-phone): the key opens the phone's own app, nbt_knob; see redirectJump),
+//       [ ] TEL also with phone in iDrive (Android Auto) (tel-aa-with-phone, 2026-12-22: with the row above ticked, an
+//       Android Auto session gets TEL also while a telephone is connected in iDrive, not during a call; not in the row's
+//       text), [ ] NAV opens current navigation app (nav-to-phone): the key opens the phone's own app, nbt_knob; see
+//       redirectJump),
 //       Dead reckoning (page 61, user 2026-12-15: see kDrState; greyed out while the car's GPS is off), Logging (page 56, user 2026-12-07: see "Logging" below; the last row before the checkboxes, user 2026-12-07),
 //       [ ] Phone key shows Favourites first (favourites-first:
 //       in the CarPlay-only call mode the PHONE key shows the iPhone's favourites first in the cluster; greyed out while

@@ -69,6 +69,10 @@
       <!-- "TEL to CarPlay when BT off" (Advanced, 2026-12-03): off by default, flag tel-to-carplay, read by nbt_knob at
            each TEL press (Maintain Bluetooth off: the controller's TEL key opens CarPlay's Phone app) -->
       <raAction id="738"/>
+      <!-- "TEL also with phone in iDrive (Android Auto)" (Forward buttons, under the TEL row, 2026-12-22): off by
+           default, flag tel-aa-with-phone, read by nbt_knob at each TEL press; only with tel-to-carplay ticked: in an
+           Android Auto session TEL is forwarded also while a telephone is connected in iDrive, not during a call -->
+      <raAction id="3901"/>
       <!-- "Favourites before Recent calls" (Advanced, 2026-12-03; "CALL to CarPlay when BT off" before): off by default,
            flag favourites-first, read by nbt_knob at each press (Maintain Bluetooth off: the steering wheel's PHONE key
            shows the iPhone's favourites first in the cluster, else its recent calls) -->
@@ -356,6 +360,7 @@
       <raBoolModel id="3302"/>
       <raBoolModel id="3402"/>
       <raBoolModel id="3602"/>
+      <raBoolModel id="3902"/>
       <textIdModel id="3405" textId="207" preinst="false"/>
       <textIdModel id="3406" textId="211" preinst="false"/>
       <textIdModel id="3408" textId="211" preinst="false"/>
@@ -661,6 +666,8 @@
           <label id="1023" model="1024" text="to CarPlay / Android Auto:"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <checkbox id="995" action="996" model="997" text="MEDIA opens current music app"/>
           <checkbox id="840" action="738" model="781" text="TEL opens Phone app (no phone in iDrive)"/>
+          <!-- only with the TEL row above ticked: Android Auto's Phone app also with a telephone in iDrive, not in a call -->
+          <checkbox id="3900" action="3901" model="3902" text="TEL also with phone in iDrive (Android Auto)"/>
           <checkbox id="846" action="740" model="783" text="NAV opens current navigation app"/>
         </components>
       </hmiState>

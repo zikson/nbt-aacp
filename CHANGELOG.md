@@ -261,6 +261,9 @@ switched on.
   (Parking Light) `*`, dark maps already with the parking lights: the rule car on one F10 (as a checkbox of its
   own), the option host.
 - The web page in Portuguese, French and Estonian (PRs 172, 167, 191): host.
+- Buttons > Forward buttons > "TEL also with phone in iDrive (Android Auto)" (off by default, with the TEL row
+  ticked): TEL opens Android Auto's phone app also while the phone is iDrive's Bluetooth telephone, not during a
+  call; CarPlay as before: host, not yet in a car.
 
 **Logs and installer**
 
@@ -281,6 +284,14 @@ switched on.
 
 ### The changes one by one, newest first
 
+- **TEL to Android Auto also with a phone in iDrive (host, not yet in a car):** "TEL opens Phone app (no phone in
+  iDrive)" never forwarded TEL on a car whose phone is always iDrive's Bluetooth telephone too. Buttons > Forward
+  buttons > "TEL also with phone in iDrive (Android Auto)" (`tel-aa-with-phone`, off by default, only with the TEL
+  row ticked) forwards it in an Android Auto session anyway, through the same redirect as MEDIA and NAV (Android
+  Auto's TEL key, its dialer; iDrive's jump to its Telephone menu undone with BACK). During a call in the car (its
+  call connection in the car's table) TEL stays with iDrive; CarPlay sessions are unchanged. nbt_knob logs
+  `[Forward] TEL: telephone connected in iDrive (..), Android Auto: forwarded` or `a call in the car, leaving TEL to
+  iDrive`. The rule is `tel_forward.hpp`, tested by `test_tel_forward_host.cpp`.
 - **Wireless Android Auto starts over Bluetooth (PR 181, BainHAMMER, car-tested by him on a 2014 F34 NBT with a
   Pixel 8):** with `wifi-aa` ticked, oneplus_native registers the Wireless Android Auto service with the car's
   Bluetooth (WICOME, `/dev/scp_pss`). A paired phone gets 192.168.105.1:5277 and the network's name and password over
