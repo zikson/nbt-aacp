@@ -205,7 +205,10 @@ unsigned holdText(unsigned text) {
 //       Cluster and HUD: nbt_decoder reads the navigation app's speed limit sign and alert badge off CarPlay's picture,
 //       with the Waze arrows (Waze's only: none for Apple Maps or Google Maps, owner 2026-12-15) while the file is
 //       there, and nbt_cluster shows them where its word says while Waze is guided, live, Rainer Tok's; greyed out while
-//       the arrows or the Waze arrows are off; 2026-12-14),
+//       the arrows or the Waze arrows are off; 2026-12-14), [ ] Arrival time and distance in the cluster
+//       (cluster-arrival: the Android Auto session adds the destination's metres to nav.state beside its seconds and
+//       nbt_cluster sends them with the cluster's clock to its on-board computer, live; greyed out while the
+//       arrows are off),
 //       [ ] 6WB: navigation in the HUD * (hud.on:
 //       nbt_cluster sends the guidance to the 6WB's HUD terminal 82/02 as well, superfun2k26's mirror; an empty file is
 //       the mirror's defaults, a line already in it is kept; nothing on a 6WA; greyed out while the arrows are off),
@@ -263,6 +266,9 @@ const char* const kSlotInfo="/fs/ram3/nbt-aa-slot-info";
 // sends MENU (iDrive's main menu, the default page) once (StartMenu), unless our page has the focus by then.
 const char* const kLastOnAa="/var/opt/hmi/data/rw/NbtAndroidAutoRT/last-screen-aa";
 const unsigned kStartMenuDelayMs=10000;   // after create (car: create at ~12 s of uptime, CDS at +3 s)
+// LAB, local only (first trial on an untested software level): the LUM hook is not looked for, and no MENU is sent at
+// the switch-off, while the key is off, or at the next start (the files above are kept / removed as before)
+const bool kLumLocalOff=true;
 const char* const kSlotProven="proven";
 char g_slot=0;
 char g_slotDir[128];
@@ -1561,7 +1567,7 @@ public:
             {
                 static long long lastMs=0;
                 const long long t=now_ms();
-                if(g_keyOff&&t-g_switchOffMenuMs<120000&&t-lastMs>=1500){
+                if(!kLumLocalOff&&g_keyOff&&t-g_switchOffMenuMs<120000&&t-lastMs>=1500){
                     lastMs=t;
                     const int kfd=open("/fs/ram3/nbt-aa-hmi-key",O_WRONLY|O_CREAT|O_TRUNC,0644);
                     if(kfd>=0){if(write(kfd,"01\n",3)!=3){}close(kfd);}
@@ -3694,6 +3700,7 @@ void LastScreenClear::run() {
 void switchOffMenu() {
     const long long now=now_ms();
     g_switchOffMenuMs=now;   // no show request from the display / key window now
+    if(kLumLocalOff)return;
     const long long leftAgo=now-g_aaLeftMs;
     if(entry.stopping||(!entry.holdFocused()&&leftAgo>3000)){plog("switch-off (key position: engine and radio off), our page not in front, nothing to do",0);return;}
     if(!entry.holdFocused())plog("switch-off: our page lost the focus just before (ms), counted as in front",(int)leftAgo);
@@ -3825,12 +3832,15 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     }
     else if(access(kLastOnAa,F_OK)==0){   // our page was on screen at switch-off (see kLastOnAa)
         unlink(kLastOnAa);
-        g_startMenu.app=app;g_startMenu.sent=false;
-        app->post(&g_startMenu,kStartMenuDelayMs);
-        plog("start: CarPlay / Android Auto was on screen at switch-off, MENU in ms",(int)kStartMenuDelayMs);
+        if(!kLumLocalOff){
+            g_startMenu.app=app;g_startMenu.sent=false;
+            app->post(&g_startMenu,kStartMenuDelayMs);
+            plog("start: CarPlay / Android Auto was on screen at switch-off, MENU in ms",(int)kStartMenuDelayMs);
+        }
     }
     app->post(&g_oeStart,200);   // run OE takeover off the plugin-load thread so HmiMain3D & boot.sh start without delay
-    g_lumStart.app=app;g_lumStart.tries=0;app->post(&g_lumStart,1500);
+    if(kLumLocalOff)plog("lum: off in this local test build",0);
+    else{g_lumStart.app=app;g_lumStart.tries=0;app->post(&g_lumStart,1500);}
     entry.target.active=true;app->post(&entry.target,5000);   // show requests (Start at boot) before the page is opened
     g_cds.registered=false;g_cds.app=app;app->post(&g_cds,3000);
     {
