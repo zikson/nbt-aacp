@@ -37,8 +37,9 @@
       <!-- the trip box's side (Advanced, page 51, 2026-12-06; a checkbox, action 735, until then): decoder.altoverlay
            "left", none = right, used by nbt_decoder -->
       <hmiAction id="1012" target="51"/>
-      <!-- "Volume display" (2026-12-19, a checkbox, action 724, until then): page 64, BMW / Compact / Off; decoder.volpill
-           (PR 148's top pill) or decoder.novolume, none = BMW's popup, used by nbt_decoder -->
+      <!-- "Volume display" (2026-12-19, a checkbox, action 724, until then): page 64, BMW / Android Auto / CarPlay native
+           (until 2026-12-21 "Compact") / Off; decoder.volpill (PR 148's top pill in CarPlay, Android Auto's own look in
+           Android Auto) or decoder.novolume, none = BMW's popup, used by nbt_decoder -->
       <hmiAction id="3500" target="64"/>
       <raAction id="3505"/>
       <raAction id="3506"/>
@@ -69,6 +70,10 @@
       <!-- "TEL to CarPlay when BT off" (Advanced, 2026-12-03): off by default, flag tel-to-carplay, read by nbt_knob at
            each TEL press (Maintain Bluetooth off: the controller's TEL key opens CarPlay's Phone app) -->
       <raAction id="738"/>
+      <!-- "TEL also with phone in iDrive (Android Auto)" (Forward buttons, under the TEL row, 2026-12-22): off by
+           default, flag tel-aa-with-phone, read by nbt_knob at each TEL press; only with tel-to-carplay ticked: in an
+           Android Auto session TEL is forwarded also while a telephone is connected in iDrive, not during a call -->
+      <raAction id="3901"/>
       <!-- "Favourites before Recent calls" (Advanced, 2026-12-03; "CALL to CarPlay when BT off" before): off by default,
            flag favourites-first, read by nbt_knob at each press (Maintain Bluetooth off: the steering wheel's PHONE key
            shows the iPhone's favourites first in the cluster, else its recent calls) -->
@@ -166,6 +171,11 @@
            head unit's navigation has them), flag nav-own-arrows when ticked: nbt_cluster draws its own arrows instead,
            as without BMW's files; after a reboot -->
       <raAction id="3601"/>
+      <!-- "Arrival time and distance in the cluster" (Navigation): off by default, flag cluster-arrival when ticked;
+           the Android Auto session adds the destination's metres (dest_m, dest_at) to nav.state beside its eta_sec and
+           nbt_cluster sends them with the cluster's own clock to its on-board computer (cluster_arrival.hpp); greyed
+           out while the arrows are off (plugin); live -->
+      <raAction id="3801"/>
       <!-- "6WA HUD top line" (Navigation): opens page 63, Street name / ETA + distance / ETA + time / Off,
            file hud-top-mode ("eta-dist" / "eta-time" / "off", none = Street name); read live by nbt_cluster -->
       <hmiAction id="3404" target="63"/>
@@ -356,6 +366,8 @@
       <raBoolModel id="3302"/>
       <raBoolModel id="3402"/>
       <raBoolModel id="3602"/>
+      <raBoolModel id="3802"/>
+      <raBoolModel id="3902"/>
       <textIdModel id="3405" textId="207" preinst="false"/>
       <textIdModel id="3406" textId="211" preinst="false"/>
       <textIdModel id="3408" textId="211" preinst="false"/>
@@ -500,6 +512,8 @@
           <!-- where the speed limit sign shows (page 60), its text by the choice; also greyed out while the Waze arrows
                are off (plugin) -->
           <button id="2009" action="2010" model="2011" text="Phone map speed limit: Off"/>
+          <!-- the on-board computer's arrival time and distance; greyed out while the arrows are off (plugin) -->
+          <checkbox id="3800" action="3801" model="3802" text="Arrival time and distance in the cluster"/>
           <!-- the 6WB's HUD (82/02); nothing on a 6WA -->
           <checkbox id="2012" action="2013" model="2014" text="6WB: navigation in the HUD *"/>
           <!-- a 6WA whose BMW navigation uses 0x04/0x05, 0x0C, 0x10, 0x0D -->
@@ -620,7 +634,7 @@
         <components>
           <label id="3511" model="3504" text="Show volume changes in CarPlay / Android Auto"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <radiobutton id="3512" action="3505" model="3508" text="BMW"/>
-          <radiobutton id="3513" action="3506" model="3509" text="Compact"/>
+          <radiobutton id="3513" action="3506" model="3509" text="Android Auto / CarPlay native"/>
           <radiobutton id="3514" action="3507" model="3510" text="Off"/>
         </components>
       </hmiState>
@@ -661,6 +675,8 @@
           <label id="1023" model="1024" text="to CarPlay / Android Auto:"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <checkbox id="995" action="996" model="997" text="MEDIA opens current music app"/>
           <checkbox id="840" action="738" model="781" text="TEL opens Phone app (no phone in iDrive)"/>
+          <!-- only with the TEL row above ticked: Android Auto's Phone app also with a telephone in iDrive, not in a call -->
+          <checkbox id="3900" action="3901" model="3902" text="TEL also with phone in iDrive (Android Auto)"/>
           <checkbox id="846" action="740" model="783" text="NAV opens current navigation app"/>
         </components>
       </hmiState>

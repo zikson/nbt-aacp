@@ -6,6 +6,8 @@ Settings > About shows it for each slot.
 
 ## Unreleased (fork valinet/nbt-android-auto)
 
+- Optional USB link to the head unit’s SSH server while wired Android Auto runs, with automatic key setup in the installer and a Termux client: host.
+
 ### In short: what test/next has that the release 2026.12.14.48 does not
 
 For testers. One line per change; the entries below this list have the details. After each line: **car** = seen
@@ -69,6 +71,11 @@ switched on.
   from 320 m and a destination BMW's arrival view (with BMW's files the same messages in 28 of 28 simulator runs,
   street text aside): simulated. A 6WA keeps the big turn arrow and the chequered flag.
 - Navigation > "Own arrows instead of BMW's *": the plug-in's own arrows, as without BMW's files: host.
+- Navigation > "Arrival time and distance in the cluster" (off by default): with Android Auto guiding, the arrival
+  time and the distance to the destination in the cluster's on-board computer, and the cluster's arrival mark beside
+  the fuel gauge, as BMW's navigation sends them (NavStd D10); the arrival is the cluster's own clock plus the phone's
+  seconds, cut to the minute: host; car on one F10 (original NBT, 6WB) on an older test/next. Not tried: imperial
+  units, a cluster set to the 12-hour clock, a 6WA.
 - 6WB Head-Up Display: BMW's line colours, so a roundabout's road stubs are orange with a dark core instead of white
   bars over the ring. The HUD takes a line colour (218) only as a Start, as BMW's navigation sends it; sent as a
   StartResultAck it was refused every time (error 04, car logs) and the lines kept the HUD's white: simulated.
@@ -103,6 +110,11 @@ switched on.
   changes": Compact is a small CarPlay-style bar at the top of the picture (376x48, slides in and fades out, with an
   icon for music, a call or a voice prompt), by RobertStaceyCodes (PR 148); an install with the checkbox unticked
   shows Off: host (drawn on the PC), not yet in a car.
+- Volume display: the middle entry is now "Android Auto / CarPlay native" (was "Compact"; the same setting, a saved
+  choice keeps working): with CarPlay it is the compact pill as before, with Android Auto a pill in Android Auto's own
+  look (344x56, centred where the compact pill is, narrower so that it stays clear of Android Auto's turn banner and
+  media card; Material 3 slider: light blue fill, thin handle, stop dot); BMW and Off unchanged: host (drawn on the
+  PC), not yet in a car.
 - Wireless CarPlay on a still screen: the picture no longer blinks off. The iPhone's empty message each second goes on
   to nbt_decoder as a keep-alive that keeps its last picture; the key frames asked for to keep it are gone (one
   answer over 5 s hid the picture: 6 times in 7 minutes, car 2026-12-19): host.
@@ -205,6 +217,10 @@ switched on.
   10x applied at once, and the position the iPhone is given shown live (Leaflet, OpenStreetMap's map, OSRM's route,
   asked by the browser): host.
 - Android Auto gets the car's GPS on its sensor channel: car on an F11.
+- Android Auto: the car's heading read as CarPlay's is, checked against the way driven, instead of taken as
+  degrees (up to 105 degrees off): car on one F10.
+- Android Auto: a standing car keeps its position past 30 s, with speed 0, and a car that stopped is no longer
+  sent at the speed it had at the last position: host.
 
 **Calls, sound and Bluetooth**
 
@@ -261,6 +277,9 @@ switched on.
   (Parking Light) `*`, dark maps already with the parking lights: the rule car on one F10 (as a checkbox of its
   own), the option host.
 - The web page in Portuguese, French and Estonian (PRs 172, 167, 191): host.
+- Buttons > Forward buttons > "TEL also with phone in iDrive (Android Auto)" (off by default, with the TEL row
+  ticked): TEL opens Android Auto's phone app also while the phone is iDrive's Bluetooth telephone, not during a
+  call; CarPlay as before: host, not yet in a car.
 
 **Logs and installer**
 
@@ -281,6 +300,58 @@ switched on.
 
 ### The changes one by one, newest first
 
+- **Volume display: Android Auto / CarPlay native (host):** the middle entry of Display > "Volume display" (was
+  "Compact", `decoder.volpill`, value word `compact`) now draws the volume popup in the phone's own style. In a
+  CarPlay session, and while no phone is known yet, it is PR 148's compact pill, pixel for pixel; in an Android Auto
+  session (`kind=android` in `/fs/ram3/nbt-aa-state`) it is a pill after Material 3 Expressive's slider
+  (`nbt_volume_aa.h`: 344x56 at y 14, centred where the compact pill is, narrower so that it stays clear of the turn
+  banner and the media card of Android Auto's wide layout; a speaker or handset icon, crossed out when
+  muted, a light blue fill, a thin handle and a stop dot). Both share the pill's life cycle (slide in, hold,
+  slide out, a step while it leaves brings it back) and its buffers, and the repaint of what they cover (trip box,
+  frame rate box, stability notice). One look value (`vol_look()`) decides place, size, drawing and erasing; a change
+  of the setting or of the phone takes the popup out and uploads the palette again. The Android Auto look's two own
+  colours are fed with red and blue swapped, so the unit shows them as meant; the frame rate box keeps its colours.
+  BMW and Off unchanged. `test_volume_host.c` now redirects the decoder's files (`--wrap`) and checks the stock popup,
+  the CarPlay pill and Off against golden hashes taken from the decoder before this change.
+- **Arrival time and distance in the cluster (host; car-tested on one F10, original NBT, 6WB, on an older
+  test/next):** Navigation > "Arrival time and distance in the cluster" (`cluster-arrival`, checkbox 3800, action
+  3801, model 3802; off by default, greyed out while the arrows are off). While Android Auto guides, nbt_cluster
+  sends the cluster NavStd's Status 52/00 fkt D10 (9 bytes) as iDrive's navigation does: the distance to the
+  destination rounded to 100 m below 10 km, else to 1 km (1/1000 mile for imperial units), and the arrival hour and
+  minute = the cluster's own clock (its Status E0 fkt 515) + the phone's seconds to arrival, both aged to now, the
+  seconds of the sum dropped. The no-route form once when the guidance ends; nothing while iDrive's navigation draws
+  or the web page's demo runs; sent on a change, at most every 2 s, each message checked field by field first. With
+  the flag only, the session adds `dest_m` and `dest_at` to `nav.state` beside `eta_sec`. Test
+  `test_cluster_arrival_host.cpp`. Not tried: imperial units, a cluster set to the 12-hour clock, a 6WA.
+- **Android Auto: the car's heading (host; car-tested on one F10, original NBT, 6WB, phone over the cable):** the
+  plugin's line takes the car's heading number (0..255 counter-clockwise) as degrees, and Android Auto sent it as it
+  is, up to 105 degrees off. The session now takes the number back out of the line and reads it with nbt_carplay's
+  rules (`cp_location.c`): 0..255 counter-clockwise until another way of counting fits the way driven clearly
+  better after three straight pieces of 25 m driven forwards, the way driven itself when none fits; reverse from
+  the gear in `nbt-aa-vehicle`. A line without a heading goes out with the last one known, none before the first.
+  One `AA_GPS` log line names the way of counting when it is settled and when it changes, never a heading. The
+  rules are a copy in `src/android_auto/aa_heading.h` (plain C); `test_aa_heading_host.cpp` feeds every line to it
+  and to `cp_location.c` and requires the same way of counting and course at each. The plugin's line and CarPlay
+  are unchanged.
+- **Android Auto: a standing car keeps its position (host):** the plugin writes its line only when the car's GPS
+  values change, so a parked car got no new line and after 30 s the phone had no car position any more; the
+  line's speed also stayed the one of the last change. Once a second the session now reads `nbt-aa-vehicle`
+  too: once the line is old it goes on sending it, with speed 0, while that file says the car stands where the
+  line put it (the newest speed 0, less than 25 m driven since the line, a record within the last hour; also
+  for a line found old at the session's start, and for one written before the car's first speed when every
+  speed since is 0). A line in time goes out with the car's newest speed when that changed after the line was
+  written. A moving car, a file not there or not in its format, or a time ahead of this clock: the 30 s rule
+  as before; a new line ends the hold at once. Two value-free `AA_GPS` lines, when the hold starts and when it
+  ends (with the reason). Pure parts `aa_heading_stands` / `aa_position_step` in `aa_heading.h`, tested in
+  `test_aa_heading_host.cpp` with made-up lines and vehicle files. Not car-tested.
+- **TEL to Android Auto also with a phone in iDrive (host, not yet in a car):** "TEL opens Phone app (no phone in
+  iDrive)" never forwarded TEL on a car whose phone is always iDrive's Bluetooth telephone too. Buttons > Forward
+  buttons > "TEL also with phone in iDrive (Android Auto)" (`tel-aa-with-phone`, off by default, only with the TEL
+  row ticked) forwards it in an Android Auto session anyway, through the same redirect as MEDIA and NAV (Android
+  Auto's TEL key, its dialer; iDrive's jump to its Telephone menu undone with BACK). During a call in the car (its
+  call connection in the car's table) TEL stays with iDrive; CarPlay sessions are unchanged. nbt_knob logs
+  `[Forward] TEL: telephone connected in iDrive (..), Android Auto: forwarded` or `a call in the car, leaving TEL to
+  iDrive`. The rule is `tel_forward.hpp`, tested by `test_tel_forward_host.cpp`.
 - **Wireless Android Auto starts over Bluetooth (PR 181, BainHAMMER, car-tested by him on a 2014 F34 NBT with a
   Pixel 8):** with `wifi-aa` ticked, oneplus_native registers the Wireless Android Auto service with the car's
   Bluetooth (WICOME, `/dev/scp_pss`). A paired phone gets 192.168.105.1:5277 and the network's name and password over

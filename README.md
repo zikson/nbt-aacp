@@ -216,12 +216,13 @@ Options marked **\*** only take effect after the NBT reboots (**Advanced** > **R
 | Own arrows instead of BMW's \* | The plug-in's own arrows instead of BMW's shapes, where the head unit's navigation has them. | Off |
 | Prefer street names to road numbers | Android Auto: the street's name instead of a road number in the cluster's street line, when the phone has both. | Off |
 | Phone map speed limit | Waze only: the speed limit sign on Waze's map is shown next to the arrow while it guides: in the cluster and the head-up display, the cluster only or the head-up display only. It's the map's limit, not the car's own sign. Read off Waze's map, so only while the map is on screen. Needs "Waze arrows from the CarPlay picture"; Apple Maps and Google Maps show their own guidance only. | Off |
+| Arrival time and distance in the cluster | Android Auto: while the phone guides, the arrival time and the distance to the destination in the on-board computer of the cluster, and the cluster's own arrival mark beside the fuel gauge. The arrival time is the cluster's own clock plus the phone's time to the destination, cut to the whole minute, so it can differ from the phone's by a minute. Seen working on one car (BMW F10, original NBT, 6WB cluster) on an older test/next; not tested: imperial units, a cluster set to the 12-hour clock, a 6WA cluster. Needs the arrows above. | Off |
 | 6WB: navigation in the HUD \* | The cluster's turn arrows and distance in the head-up display of a 6WB car too. Nothing changes on a 6WA. | Off |
 | 6WA: alternative layout (some F10/F11/F15) \* | For a 6WA that shows the arrow without distance or street, or only every second arrow: draws the arrow, distance, unit, street and bar where BMW's own navigation puts them on some 6WA cars (seen on an F10 2012, an F11 and an F15; in the cluster or in the colour Head-Up Display, depending on the car). Nothing changes on a 6WB. Tried on one F11 (its Head-Up Display). Was called "Use F11 / F15 colour Head-Up Display layout", then "6WA: layout with distance and street". Off: valinet's 6WA layout. | Off |
 | 6WA: show lane arrows | The lanes from the phone under the arrow on a 6WA cluster and its HUD. A 6WB shows them anyway. | Off |
 | 6WA: modern 3D HUD layout | A 3D perspective layout in a 6WA's head-up display instead of BMW's regular one. | Off |
 | 6WA HUD top line | What the top line of a 6WA's head-up display shows: Street name, ETA + distance, ETA + time or Off. | Street name |
-| Car's GPS for the phone's maps \* | The phone's maps take the car's position instead of the phone's GPS. CarPlay also gets the car's speed and, where the car gives wheel and yaw data, a position in tunnels ([details](docs/CARPLAY.md#the-cars-gps)). Car-tested with CarPlay; Android Auto's heading is still wrong (being fixed). | Off |
+| Car's GPS for the phone's maps \* | The phone's maps take the car's position instead of the phone's GPS. CarPlay also gets the car's speed and, where the car gives wheel and yaw data, a position in tunnels ([details](docs/CARPLAY.md#the-cars-gps)). Car-tested with CarPlay; Android Auto's heading is read and checked against the way driven as CarPlay's is, car-tested on one F10 (original NBT, 6WB cluster, phone over the cable). | Off |
 
 **Wireless**
 
@@ -245,7 +246,7 @@ Options marked **\*** only take effect after the NBT reboots (**Advanced** > **R
 | Option | What it does | Default |
 |---|---|---|
 | Color scheme | Light or dark maps. Automatic (Low Beam) follows the headlights. Automatic (Parking Light) \* is dark already with the parking lights, for cars that report the headlights as off until the low beam is on; a change to it applies from the next start (the star), a change away from it, and back while it was the choice at this start, applies at once (the rule was car-tested on one F10 as an earlier checkbox of its own; this option is host-tested only). | Automatic (Low Beam) |
-| Volume display | How the volume shows on the picture when you change it: BMW (the car's own bar), Compact (a small bar at the top, as in CarPlay) or Off. | BMW |
+| Volume display | How the volume shows on the picture when you change it: BMW (the car's own bar), Android Auto / CarPlay native (a small bar at the top in the phone's own style: CarPlay's with an iPhone, Android Auto's with an Android phone) or Off. | BMW |
 | Trip / Vehicle overlay position | Which side the trip box sits on. | Right |
 | Large Trip / Vehicle overlay | A bigger trip box. | Off |
 | Rounded corners in CarPlay | CarPlay only: rounded screen corners instead of square ones. | Off |
@@ -255,7 +256,7 @@ Options marked **\*** only take effect after the NBT reboots (**Advanced** > **R
 
 | Option | What it does | Default |
 |---|---|---|
-| Forward buttons | While a phone is connected, <kbd>MEDIA</kbd>, <kbd>TEL</kbd> or <kbd>NAV</kbd> open the phone's music, phone or navigation app instead of iDrive's. <kbd>TEL</kbd> only when no phone is connected to iDrive over Bluetooth. | None |
+| Forward buttons | While a phone is connected, <kbd>MEDIA</kbd>, <kbd>TEL</kbd> or <kbd>NAV</kbd> open the phone's music, phone or navigation app instead of iDrive's. <kbd>TEL</kbd> only when no phone is connected to iDrive over Bluetooth; with "TEL also with phone in iDrive (Android Auto)" ticked as well, Android Auto gets <kbd>TEL</kbd> also when one is, except during a call. | None |
 | Hold voice button for Siri / Assistant | Holding the voice button on the steering wheel starts Siri or Google Assistant. Off: it stays BMW voice control. | On |
 | Phone key shows Favourites first | With Bluetooth off, the <kbd>PHONE</kbd> button shows the iPhone's favourites first in the instrument cluster. | Off |
 | BMW app icon opens favourite 8 | The car icon in CarPlay / Android Auto presses favourite button 8 instead of opening iDrive's menu. | Off |
