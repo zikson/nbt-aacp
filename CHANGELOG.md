@@ -6,6 +6,11 @@ Settings > About shows it for each slot.
 
 ## 2026.12.24.150
 
+- Sound > "Show volume changes": Compact is Android Auto's own look when the phone runs Android Auto: a bar after
+  Material 3's slider (344x56, between the turn banner and the media card), white with a blue fill in the car's day,
+  dark at night, as the session tells the phone. With CarPlay the compact pill as before; Regular and Disabled
+  unchanged; a saved choice keeps working: car on a build of the older test/next (F10, original NBT), host on this
+  version.
 - Wireless CarPlay on an NBT with software of 2012 (NBT_C12341I): its Bluetooth refuses the empty field the iPhone's
   service was registered with (`ERROR_INVALID_PARAM`); the car's own iAP UUID goes in there then (found by alexwafer,
   discussion 238). Newer software as before: car (alexwafer's, 2026-12-24).
