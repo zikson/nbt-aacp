@@ -161,10 +161,14 @@ const char* const kSideShown[]={"Automatic","Left-hand","Right-hand"};
 const char* const kSideTitles[]={"Automatic","Left-hand drive","Right-hand drive"};
 const char* const kSideAbout[]={"Adjusts image based on steering wheel positioning","Driver sits on the left",
                                 "Driver sits on the right"};
-const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
-const char* const kSchemeShown[]={"Automatic","Always Light","Always Dark"};
-const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on","Suggests light mode at all times",
-                                  "Suggests dark mode at all times"};
+// patch 57: night mode; its readers (aa_video_capture.cpp car_night, cp_airplay.c night_wanted) take "day" / "night" and
+// any other word as Automatic; with "auto-parking" the plugin counts the parking lights as the headlights (kSchemeChoice)
+const char* const kSchemeValues[]={"auto","auto-parking","day","night"};
+const char* const kSchemeShown[]={"Automatic","Auto (Parking)","Always Light","Always Dark"};
+const char* const kSchemeTitles[]={"Automatic","Automatic (Parking Light)","Always Light","Always Dark"};
+const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on",
+                                  "Also dark with parking lights, after a reboot",
+                                  "Suggests light mode at all times","Suggests dark mode at all times"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
 const char* const kAudioSourceShown[]={"Automatic","Legacy"};
 const char* const kAudioSourceAbout[]={"Override Online Entertainment (F3)","Override Rear-seat Entertainment (F6)"};
@@ -194,7 +198,7 @@ const char* const kBmwAbout[]={"Go back to the previous screen in iDrive","Opens
                                "The session will remain on screen"};
 const Choice kChoices[]={{"open-on-connect","Bring session to front",3,1,4000,46,false,kOpenValues,kOpenShown,kOpenShown,kOpenAbout},
                          {"drive-side","Driver side",3,0,4020,48,false,kSideValues,kSideShown,kSideTitles,kSideAbout},
-                         {"color-scheme","Suggested Appearance",3,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeShown,kSchemeAbout},
+                         {"color-scheme","Suggested Appearance",4,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeTitles,kSchemeAbout},
                          {"audio-source","Playback method",2,0,4060,57,false,kAudioSourceValues,kAudioSourceShown,kAudioSourceShown,kAudioSourceAbout},
                          {"decoder.volpill","Show volume changes",3,0,4080,64,false,kVolumeValues,kVolumeShown,kVolumeShown,kVolumeAbout},
                          {"mini-screen","Layout",3,0,4100,69,false,kLayoutValues,kLayoutShown,kLayoutShown,kLayoutAbout},
@@ -226,6 +230,10 @@ static inline unsigned choiceListAction(const Choice& c) { return c.base+9; }
 //     cluster's overlay menu: None = no panel-at-start; All = decoder.panelsize "full"; Vehicle = decoder.panelpage2
 //     (the small box on its second page); Trip = neither. The session that runs follows at once
 //     (/fs/ram3/nbt-aa-panel-off, nbt-aa-panel-page2).
+// "Suggested Appearance" (kSchemeChoice) is one file with the value. Its second option (kSchemeParking, auto-parking) is
+//     Automatic with the parking lights counted as the headlights (aa_entry_plugin.cpp CdsSubscribe, night_lights.hpp):
+//     chosen from the next start on, a change away from it and back at once.
+const int kSchemeChoice=2, kSchemeParking=1;   // its index in kChoices, the parking option's index
 const int kAudioSourceChoice=3, kVolumeChoice=4, kLayoutChoice=5, kBtChoice=6, kOverlayChoice=7;   // indexes in kChoices
 // "Audio gain" (Sound, user 2026-12-08): a gauge (component 930).
 // Its raGaugeModel 933 holds the level in dB (-24 .. +24, increment 3, as the XML says); its changeAction 1111 fires

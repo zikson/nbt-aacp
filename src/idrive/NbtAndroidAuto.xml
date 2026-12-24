@@ -409,7 +409,7 @@
           <list id="4100" model="4101" action="4102"/>
           <!-- drive-side: left / right (none: by the car), native_service -->
           <list id="4020" model="4021" action="4022"/>
-          <!-- color-scheme: day / night (none: by the car's lights) -->
+          <!-- color-scheme: auto-parking (by the car's lights, the parking lights too) / day / night (none: by the headlights) -->
           <list id="4040" model="4041" action="4042"/>
           <!-- nbt_decoder's trip / vehicle box: panel-at-start, decoder.panelsize, decoder.panelpage2 (as nbt_knob's overlaySet) -->
           <list id="4140" model="4141" action="4142"/>

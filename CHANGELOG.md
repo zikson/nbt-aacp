@@ -6,6 +6,11 @@ Settings > About shows it for each slot.
 
 ## 2026.12.24.150
 
+- Display > "Suggested Appearance" has a fourth option, "Automatic (Parking Light)": dark maps already with the parking
+  lights, for cars whose CDS `controls.headlights` stays 0 until the low beam is on. Only with it chosen at the start
+  the plugin also subscribes `controls.lights` and counts its `parking` value as the headlights (`night_lights.hpp`);
+  a change away from it applies at once. The other options as before: host; the rule with Android Auto: car on one F10
+  on an older test/next, not tried on this version.
 - Wireless CarPlay on an NBT with software of 2012 (NBT_C12341I): its Bluetooth refuses the empty field the iPhone's
   service was registered with (`ERROR_INVALID_PARAM`); the car's own iAP UUID goes in there then (found by alexwafer,
   discussion 238). Newer software as before: car (alexwafer's, 2026-12-24).
