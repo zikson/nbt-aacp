@@ -353,7 +353,9 @@ the automatic UI and map appearance in `/info` (`uiAppearanceMode`, `uiAppearanc
 `mapAppearanceSetting` = 0 in the display), as ChairPlay does (GPL-3.0, `D:\Personal\ChairPlay\upstream`:
 `AirPlaySession.setNightMode`, `AirPlayInfoPlist`, `docs/TANG21_APPEARANCE.md`; car-tested there on a BYD). Our code:
 `cp_airplay.c`, `airplay_night_poll`. The value comes from "Color scheme" in Advanced (Day / Night), or, with
-Automatic, from the headlights (as Android Auto's).
+Automatic, from the headlights (as Android Auto's). "Suggested Appearance" > Automatic (Parking Light) counts the
+parking lights as the headlights too (from the plugin's next start): car-tested on one F10 with Android Auto on an older
+test/next, not with CarPlay.
 
 **In the car** (CarPlay connected, Apple Maps open in CarPlay):
 

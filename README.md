@@ -205,7 +205,7 @@ The menu has one page per topic. Options marked **\*** only take effect after th
 |---|---|---|
 | Layout | Full screen, Split screen (a narrower picture that leaves room for iDrive's split screen) or MINI (leaves the round display's edges free). From the next connection. | Full screen |
 | Driver side | Which side the CarPlay dock and the Android Auto bar sit on. Automatic follows the car. | Automatic |
-| Suggested Appearance | Light or dark maps. Automatic follows the headlights. | Automatic |
+| Suggested Appearance | Light or dark maps. Automatic follows the headlights. Automatic (Parking Light) is dark already with the parking lights, for cars that report the headlights as off until the low beam is on; it applies after a reboot, a change away from it at once. | Automatic |
 | Overlay | A box with trip data, vehicle data or both over the picture; **Show overlay on the left side**; **Show frame rate**. | None |
 
 **Sound**
@@ -214,7 +214,7 @@ The menu has one page per topic. Options marked **\*** only take effect after th
 |---|---|---|
 | Listen to CarPlay / Android Auto | Switches the car's sound to the phone and starts playing. Greyed out without a phone. | – |
 | Audio gain | Makes the phone's music and navigation louder or quieter than other sources, −24 to +24 dB. You hear it as you turn the controller. Calls aren't affected. | 0 dB |
-| Show volume changes | How the volume shows on the picture when you change it: Regular (the car's own bar), Compact (a small bar at the top) or Disabled. | Regular |
+| Show volume changes | How the volume shows on the picture when you change it: Regular (the car's own bar), Compact (a small bar at the top in the phone's own style: CarPlay's with an iPhone, Android Auto's with an Android phone) or Disabled. | Regular |
 | Playback method \* | Which of the car's sources plays the phone's sound: Automatic (F3, Online Entertainment) or Legacy (F6). Try Legacy only if CarPlay / Android Auto plays no music in your car (see [Troubleshooting](#troubleshooting)). | Automatic |
 | Resume playback when session starts | When the phone connects, the car switches to its sound and starts playing. | On |
 | Always resume playback when displaying the image | If the phone was playing when you went to iDrive, coming back switches the sound back to the phone and carries on. | On |
@@ -237,6 +237,7 @@ The menu has one page per topic. Options marked **\*** only take effect after th
 |---|---|---|
 | Show directions in cluster / HUD | Turn arrows, distance and street from the phone's navigation in the instrument cluster and the head-up display ([docs/CLUSTER-GUIDANCE.md](docs/CLUSTER-GUIDANCE.md)). | On |
 | Show speed limit | Waze only: the speed limit sign on Waze's map next to the arrow, in the cluster and the head-up display, while the map is on screen. It's the map's limit, not the car's own sign. | Off |
+| Arrival time and distance in the cluster | Android Auto: while the phone guides, the arrival time and the distance to the destination in the on-board computer of the cluster, and the cluster's own arrival mark beside the fuel gauge. The arrival time is the cluster's own clock plus the phone's time to the destination, cut to the whole minute, so it can differ from the phone's by a minute. Seen working on one car (BMW F10, original NBT, 6WB cluster) on an older test/next; not tested: imperial units, a cluster set to the 12-hour clock, a 6WA cluster. Needs "Show directions in cluster / HUD". | Off |
 | Mute audio when announcing navigation | The same option as in Sound. | Off |
 | Offer CarPlay / Android Auto data from vehicle's GPS \* | The phone's maps take the car's position instead of the phone's GPS. CarPlay also gets the car's speed and, where the car gives wheel and yaw data, a position in tunnels ([details](docs/CARPLAY.md#the-cars-gps)). | Off |
 | Dead reckoning | What was learned of your car's wheels and turns for tunnels, where there is no GPS. **Reset dead reckoning learning** starts again. Greyed out without the option above. | |

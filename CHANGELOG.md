@@ -6,6 +6,27 @@ Settings > About shows it for each slot.
 
 ## Unreleased (fork valinet/nbt-android-auto)
 
+- Navigation > "Arrival time and distance in the cluster" (off by default): with Android Auto guiding, the arrival
+  time and the distance to the destination in the cluster's on-board computer, and the cluster's arrival mark beside
+  the fuel gauge, as BMW's navigation sends them (NavStd D10); the arrival is the cluster's own clock plus the phone's
+  seconds, cut to the minute: host; car on one F10 (original NBT, 6WB) on an older test/next, not tried on this
+  version. Not tried: imperial units, a cluster set to the 12-hour clock, a 6WA.
+- Android Auto with the car's GPS: a standing car keeps its position on the phone past 30 s, with speed 0 (the car's GPS
+  gives no new line then), and a car that stopped is no longer sent at the speed of its last line: host; car on one F10
+  (original NBT, 6WB) on an older test/next (the position stayed while standing), not tried on this version.
+- Android Auto with the car's GPS: the heading is read as CarPlay's is, checked against the way driven, and no longer
+  sent as degrees (up to 105 degrees off); one `AA_GPS` log line says how the car counts it, never a heading: host, not
+  driven on this version.
+- Sound > "Show volume changes": Compact is Android Auto's own look when the phone runs Android Auto: a bar after
+  Material 3's slider (344x56, between the turn banner and the media card), white with a blue fill in the car's day,
+  dark at night, as the session tells the phone. With CarPlay the compact pill as before; Regular and Disabled
+  unchanged; a saved choice keeps working: car on a build of the older test/next (F10, original NBT), host on this
+  version.
+- Display > "Suggested Appearance" has a fourth option, "Automatic (Parking Light)": dark maps already with the parking
+  lights, for cars whose CDS `controls.headlights` stays 0 until the low beam is on. Only with it chosen at the start
+  the plugin also subscribes `controls.lights` and counts its `parking` value as the headlights (`night_lights.hpp`);
+  a change away from it applies at once. The other options as before: host; the rule with Android Auto: car on one F10
+  on an older test/next, not tried on this version.
 - Wireless CarPlay on an NBT with software of 2012 (NBT_C12341I): its Bluetooth refuses the empty field the iPhone's
   service was registered with (`ERROR_INVALID_PARAM`); the car's own iAP UUID goes in there then (found by alexwafer,
   discussion 238). Newer software as before: car (alexwafer's, 2026-12-24).
