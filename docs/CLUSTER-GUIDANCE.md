@@ -67,6 +67,11 @@ sign goes last, over everything, in a 3.5 px black outline, the alert before it;
 
 Streets: as many words as fit, then the next one cut with a point if 3 of its letters fit ("Str. Iuliu Hatieg." in a
 6WA's 18 characters); symbols the cluster cannot show (" • ", », arrows) are left out, the words after them kept.
+A letter and a combining accent (Google Maps sends ć as c + U+0301) go as one letter; an accent that makes
+none is left out.
+Not every 6WB draws the letters outside Latin-1 (š č right on one F10; š č ž đ "?" on another, car 2026-12-25). For one that
+does not, Navigation > "Plain letters in the cluster" (`cluster-plain-letters`, off by default, live) sends them as s c z
+dj before the street is measured (`ctext::plainLetters`; not tried in a car yet); Latin-1's own and other scripts stay.
 On a 6WB "fit" is in pixels, with the letter widths of the cluster's own font (`ctext::px6wb`): 298, or 205 beside a road
 sign or speed limit picture. The HUD gets the cluster's words at the same moment: its font is narrower by more than its
 field, so what fits the cluster fits it too. BMW's own HUD keeps the last turn's street until 700 m before the next one;

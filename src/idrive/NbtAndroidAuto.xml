@@ -115,6 +115,8 @@
       <raAction id="4172"/>
       <raAction id="1131"/>
       <raAction id="4404"/>
+      <raAction id="4411"/>
+      <raAction id="4414"/>
       <raAction id="3001"/>
       <hmiAction id="3101" target="61"/>
       <hmiAction id="4461" target="77"/>
@@ -273,6 +275,8 @@
       <textIdModel id="6068" textId="298" preinst="false"/>
       <raBoolModel id="1132"/>
       <raBoolModel id="4405"/>
+      <raBoolModel id="4412"/>
+      <raBoolModel id="4415"/>
       <raBoolModel id="3002"/>
       <textIdModel id="6069" textId="299" preinst="false"/>
       <textIdModel id="6070" textId="300" preinst="false"/>
@@ -409,7 +413,7 @@
           <list id="4100" model="4101" action="4102"/>
           <!-- drive-side: left / right (none: by the car), native_service -->
           <list id="4020" model="4021" action="4022"/>
-          <!-- color-scheme: day / night (none: by the car's lights) -->
+          <!-- color-scheme: auto-parking (by the car's lights, the parking lights too) / day / night (none: by the headlights) -->
           <list id="4040" model="4041" action="4042"/>
           <!-- nbt_decoder's trip / vehicle box: panel-at-start, decoder.panelsize, decoder.panelpage2 (as nbt_knob's overlaySet) -->
           <list id="4140" model="4141" action="4142"/>
@@ -451,7 +455,7 @@
           <checkbox id="828" action="703" model="791" textModel="757" text="Listen to CarPlay / Android Auto"/>
           <!-- -24 .. +24 dB in 3 dB steps, heard while it is turned (changeAction 1111), text by the value -->
           <gauge action="931" changeAction="1111" id="930" model="933" textModel="932"/>
-          <!-- decoder.volpill (Compact) / decoder.novolume (Disabled), none: BMW's popup; nbt_decoder -->
+          <!-- decoder.volpill (Compact: by the phone's kind) / decoder.novolume (Disabled), none: BMW's popup; nbt_decoder -->
           <list id="4080" model="4081" action="4082"/>
           <!-- audio-source f6 (Legacy), none: F3; native_service at its start -->
           <list id="4060" model="4061" action="4062"/>
@@ -503,6 +507,13 @@
           <checkbox id="1130" action="1131" model="1132" text="Show directions in cluster / HUD"/>
           <!-- decoder.speedlimit "both": the phone map's speed limit sign; greyed out while the directions are off -->
           <checkbox id="4403" action="4404" model="4405" text="Show speed limit"/>
+          <!-- cluster-arrival, live: the Android Auto session adds the destination's metres (dest_m, dest_at) to nav.state
+               beside its eta_sec and nbt_cluster sends them with the cluster's own clock to its on-board computer
+               (cluster_arrival.hpp); greyed out while the directions are off -->
+          <checkbox id="4410" action="4411" model="4412" text="Arrival time and distance in the cluster"/>
+          <!-- cluster-plain-letters, live: nbt_cluster's streets and nbt_knob's lists with "c" for a c with a caron, for a
+               cluster that shows "?" for it; not greyed out with the directions off, the lists are there without them -->
+          <checkbox id="4413" action="4414" model="4415" text="Plain letters in the cluster"/>
           <checkbox id="4409" action="1115" model="1116" text="Mute audio when announcing navigation"/>
           <!-- car-gps-on, after a reboot -->
           <checkbox id="3000" action="3001" model="3002" text="Offer CarPlay / Android Auto data from vehicle's GPS"/>

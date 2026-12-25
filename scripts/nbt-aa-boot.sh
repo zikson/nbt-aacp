@@ -7,6 +7,10 @@
 # ($P), shared by both slots. By hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/slot-a/boot.sh
 # Hardware video path (VideoApp, car-proven 2026-11-07), iDrive controller (nbt_knob), RAM only at runtime.
 # Disable everything: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled (the loader then loads no plugin either)
+# local test build: no cores, the microphone on, sound writer at its default priority 21
+ulimit -c 0
+export NBT_MIC=1
+export NBT_A2I_PRIO=21
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-aa-native

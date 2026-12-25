@@ -3737,6 +3737,7 @@ struct List {
     long long until;                // it closes then (0: stays)
     long long sentMs;
     long long againAt, lateAt;      // the phone list: sent again then (after the HMI's own list, see step)
+    bool plain;                     // sent with cluster-plain-letters ("č" as "c", ctext::plainLetters)
 };
 List g_cur;
 uint8_t g_nextId = 0x80;
@@ -3803,7 +3804,7 @@ void listFile(bool open) {
         o = b;
         for (size_t i = 0; i < c.rows.size(); ++i) {
             std::vector<uint8_t> u;
-            kombi::putText(u, c.rows[i].text);
+            kombi::putText(u, c.rows[i].text, c.plain);
             std::string t;
             for (size_t k = 0; k + 1 < u.size(); k += 2) cscene::utf8(t, (unsigned)(u[k] << 8 | u[k + 1]));
             snprintf(b, sizeof(b), ",%u,%u,%u]", c.rows[i].ct, c.rows[i].tf1, c.rows[i].sym);
@@ -3822,7 +3823,8 @@ void listFile(bool open) {
 void show(nbt::most::Client& most, const char* why) {
     List& c = g_cur;
     c.id = newId();
-    send(most, kombi::kContent, kombi::content(c.id, c.rows), 1);
+    c.plain = access(rt("cluster-plain-letters").c_str(), F_OK) == 0;   // read at each list
+    send(most, kombi::kContent, kombi::content(c.id, c.rows, c.plain), 1);
     send(most, kombi::kPosition, kombi::position(c.id, (unsigned)c.rows.size(), c.active, c.focus), 0);
     send(most, kombi::kInfo, kombi::info(c.id, c.info), 0);
     listFile(true);
