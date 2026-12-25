@@ -67,6 +67,11 @@ sign goes last, over everything, in a 3.5 px black outline, the alert before it;
 
 Streets: as many words as fit, then the next one cut with a point if 3 of its letters fit ("Str. Iuliu Hatieg." in a
 6WA's 18 characters); symbols the cluster cannot show (" • ", », arrows) are left out, the words after them kept.
+A letter and a combining accent (Google Maps sends ć as c + U+0301) go as one letter; an accent that makes
+none is left out.
+Not every 6WB draws the letters outside Latin-1 (š č right on one F10; š č ž đ "?" on another, car 2026-12-25). For one that
+does not, Navigation > "Plain letters in the cluster" (`cluster-plain-letters`, off by default, live) sends them as s c z
+dj before the street is measured (`ctext::plainLetters`; not tried in a car yet); Latin-1's own and other scripts stay.
 On a 6WB "fit" is in pixels, with the letter widths of the cluster's own font (`ctext::px6wb`): 298, or 205 beside a road
 sign or speed limit picture. The HUD gets the cluster's words at the same moment: its font is narrower by more than its
 field, so what fits the cluster fits it too. BMW's own HUD keeps the last turn's street until 700 m before the next one;
@@ -87,6 +92,28 @@ The web page's Cluster tab (System > Developer Options > Enable web interface on
 
 nbt_cluster reads both every 100 ms while the demo is on, else every 2 s; its log says `[cluster] 6WA layout: ...` and
 `[cluster] demo: ...`.
+
+### Character test
+
+Which codings and letters does this cluster draw? With `mode=chartest` in `/fs/ram3/nbt-cluster-demo` (`seconds=N` a
+line, 5 to 60, without it 20; `run=N`, any number that changes, for another pass) the running nbt_cluster shows twelve texts one
+after the other in the street field (6WB `0x1A`, a plain 6WA `0x02`, the colour layout `0x0C`), the field empty for 1 s
+before each, nothing else in the cluster and nothing in a 6WB's HUD. On the colour layout that field is itself the HUD's top line.
+Each starts with its id (`cluster_chartest.hpp`):
+
+| id | coding | text |
+|---|---|---|
+| 1, 2 | 01, 8 bit | `ABC abc 123`; `éüößñè` |
+| 3 | 01, 8 bit | `¦¨´¸¼½¾` if read as Latin-1, `ŠšŽžŒœŸ` if as ISO 8859-15 |
+| 4 to 9 | 00, UTF-16BE | `ABC é ü`; `č ć š ž đ`; `Č Ć Š Ž Đ`; `ł ő ř ě ą ğ ı`; `АБВ абв ЂЉЊЋЏ`; `α β γ Ω` |
+| A, B | 02, UTF-8 (a try) | `č ć š ž đ`; `é ü ö` |
+| C | 03, the RDS character table (a try) | `čćšžđ ČĆŠŽĐ` |
+
+The log has each line's bytes and the cluster's answer (`[chartest] line 5: ...`, `[chartest] answer 5: op D`; D taken, 9
+or F refused); what a taken text looks like only the cluster shows. `/fs/ram3/nbt-cluster-chartest` says how far it is:
+`state=running line=5 of=12 id=5 seconds=20`, then `state=done`, or `state=stopped` when the demo file changed or went away
+or the iDrive navigation began to draw. One pass per content of the file; the phone's guidance goes down for it and comes back
+whole. It runs without a phone too, and with the cluster's guidance switched off. Not tried on a car.
 
 ## When it shows and when it steps aside
 
@@ -170,7 +197,9 @@ at 175,88 r 16, the picture as it comes).
 
 Test options of `nbt_cluster` (stop the running one first: both would use the same link; each logs every answer):
 `--fill X,Y,W,H [--inst HEX] [--colour HEX]` a rectangle into an area (without `--inst` a 6WA's arrow pair);
-`--palette` the colours 0x00..0x1F as squares; `--text STRING --inst HEX` a text into an area; `--hide 02-08,0A-30`
+`--palette` the colours 0x00..0x1F as squares; `--text STRING --inst HEX` a text into an area;
+`--textraw HEXBYTES --inst HEX` the same with the bytes as given, coding byte, text and end (`00 01 0D 00 00` is "č" in
+UTF-16; on a 6WB inside area 0x17; meant to run beside the idle copy, no phone session, not car-tested); `--hide 02-08,0A-30`
 areas switched off first; `--sizes` every area's ImageGetSize (a 6WA answers 05 to each); `--boxes` how big BMW's
 pictures get, and their colours, from the head unit's files alone; `--gvprog VIEW,PROGRAM,OUTDIR` one of BMW's
 programs drawn into 0x09. All with `--6wa` on a 6WA and `--seconds N`.

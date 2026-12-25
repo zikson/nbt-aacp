@@ -104,6 +104,7 @@
 #include "cluster_scene.hpp"
 #include "car/ccs_config.hpp"
 #include "car/ccs_input.hpp"
+#include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -125,6 +126,7 @@
 #include "panel_keys.hpp"
 #include "source_restore.hpp"
 #include "motion_feed.hpp"
+#include "daynight_log.hpp"
 #include "bt_start.hpp"
 #include "ctrl_sources.hpp"
 #include "bt_user.hpp"
@@ -3590,6 +3592,22 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
 // HMI sends to VideoApp's VideoConnectionMaster / VideoSink when a stock video page opens. Nothing is ever sent.
 unsigned g_traced = 0;
 int g_filter[8], g_filter_n = 0;          // --filter D7,D8: only these FBlocks (plus everything to/from our device)
+// --fkt C31,222,720: only messages with one of these function ids that also pass --filter; those to / from our own device
+// are no exception then. Such a copy only listens (traceOnly, before main).
+unsigned g_fkt[16];
+int g_fkt_n = 0;
+unsigned g_fktSeen[16];
+bool fktList(char* s) {   // false: not 1..16 hex numbers up to FFF, comma separated
+    for (g_fkt_n = 0; g_fkt_n < 16;) {
+        if (!isxdigit((unsigned char)*s)) return false;
+        const unsigned long v = strtoul(s, &s, 16);
+        if (v > 0xFFF) return false;
+        g_fkt[g_fkt_n++] = (unsigned)v;
+        if (!*s) return true;
+        if (*s++ != ',') return false;
+    }
+    return false;
+}
 // --notify CA (2026-12-03, the cluster's lists): a --trace copy subscribes to all properties of these FBlocks (instance
 // 00) at 2020..202F, the head unit's devices (which one hosts an FBlock changes between boots), and unsubscribes at
 // its end. The host then sends us what it sends its other subscribers, e.g. iDrive's HMI the cluster's list (FBlock CA,
@@ -3616,6 +3634,13 @@ void notifyAll(nbt::most::Client& most, bool set) {
 unsigned g_mydev = 0;
 void onTap(const nbt::most::View& m, nbt::most::MsgClass, void*) {
     char line[2048]; int n;   // 600 payload bytes (the cluster's list contents, --notify CA)
+    if (g_fkt_n) {
+        int k = 0, f = 0;
+        while (k < g_fkt_n && g_fkt[k] != m.fkt) ++k;
+        while (f < g_filter_n && g_filter[f] != m.fblock) ++f;
+        if (k == g_fkt_n || (g_filter_n && f == g_filter_n)) return;
+        ++g_fktSeen[k];
+    }
     if (g_filter_n) {
         bool hit = g_mydev && (m.dst == g_mydev || m.src == g_mydev);
         for (int i = 0; i < g_filter_n && !hit; ++i) hit = m.fblock == g_filter[i];
@@ -3738,6 +3763,7 @@ struct List {
     long long until;                // it closes then (0: stays)
     long long sentMs;
     long long againAt, lateAt;      // the phone list: sent again then (after the HMI's own list, see step)
+    bool plain;                     // sent with cluster-plain-letters ("č" as "c", ctext::plainLetters)
 };
 List g_cur;
 uint8_t g_nextId = 0x80;
@@ -3804,7 +3830,7 @@ void listFile(bool open) {
         o = b;
         for (size_t i = 0; i < c.rows.size(); ++i) {
             std::vector<uint8_t> u;
-            kombi::putText(u, c.rows[i].text);
+            kombi::putText(u, c.rows[i].text, c.plain);
             std::string t;
             for (size_t k = 0; k + 1 < u.size(); k += 2) cscene::utf8(t, (unsigned)(u[k] << 8 | u[k + 1]));
             snprintf(b, sizeof(b), ",%u,%u,%u]", c.rows[i].ct, c.rows[i].tf1, c.rows[i].sym);
@@ -3823,7 +3849,8 @@ void listFile(bool open) {
 void show(nbt::most::Client& most, const char* why) {
     List& c = g_cur;
     c.id = newId();
-    send(most, kombi::kContent, kombi::content(c.id, c.rows), 1);
+    c.plain = access(rt("cluster-plain-letters").c_str(), F_OK) == 0;   // read at each list
+    send(most, kombi::kContent, kombi::content(c.id, c.rows, c.plain), 1);
     send(most, kombi::kPosition, kombi::position(c.id, (unsigned)c.rows.size(), c.active, c.focus), 0);
     send(most, kombi::kInfo, kombi::info(c.id, c.info), 0);
     listFile(true);
@@ -4304,6 +4331,114 @@ void motionIfNeeded() {
     if (ok) rename("/fs/ram3/nbt-aa-motion.new", "/fs/ram3/nbt-aa-motion");
 }
 
+// ---- the car's day / night, dimmer and light messages (daynight_log.hpp), only while the package has the file daynight-log
+// (System > Developer Options). Through the message tap as the wheel counters above: the client's 16 routes are all but
+// used up, and a route of FBlock 05 would add header lines to knob.log with the option off. The DSI thread only notes
+// them; the main loop looks for the file once a second and writes the log and the status file for the menu.
+const char* const kDayFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/daynight-log";
+const char* const kDayLog = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/logs/daynight.log";
+const char* const kDayStatus = "/fs/ram3/nbt-aa-daynight";
+pthread_mutex_t g_dayMx = PTHREAD_MUTEX_INITIALIZER;
+bool g_dayOn = false;   // both under g_dayMx
+daynight::Log g_day;
+
+void onDayTap(const nbt::most::View& m, nbt::most::MsgClass c) {
+    if (m.fblock != 0x05 || m.inst != 0x00 || m.op != nbt::most::kOpStatus || daynight::indexOf(m.fkt) < 0 ||
+        (c != nbt::most::kNormal && c != nbt::most::kNoInfo)) return;
+    pthread_mutex_lock(&g_dayMx);
+    if (g_dayOn) daynight::take(g_day, m.fkt, m.src, m.dst, m.op, m.data, m.len, nowMs());
+    pthread_mutex_unlock(&g_dayMx);
+}
+void onStatusTap(const nbt::most::View& m, nbt::most::MsgClass c, void* user) {   // the client has one message tap
+    if (g_motionOn) onMotionTap(m, c, user);
+    onDayTap(m, c);
+}
+
+void dayNightIfNeeded() {
+    static long long look = 0, wrote = 0;
+    static bool on = false;
+    const long long now = nowMs();
+    bool begins = false, ends = false;
+    if (now >= look) {
+        look = now + 1000;
+        const bool want = access(kDayFlag, F_OK) == 0;
+        begins = want && !on;
+        ends = on && !want;
+        on = want;
+    }
+    if (!on && !ends) return;
+    static daynight::Log l;   // a copy: written without holding up the DSI thread
+    pthread_mutex_lock(&g_dayMx);
+    if (begins) daynight::clear(g_day);
+    g_dayOn = on;
+    const bool write = g_day.changed && now - wrote >= 1000;
+    if (g_day.qn || g_day.lost || write || begins) l = g_day;
+    else l.qn = 0, l.lost = 0;
+    g_day.qn = 0;
+    g_day.lost = 0;
+    if (write) g_day.changed = false;
+    pthread_mutex_unlock(&g_dayMx);
+    if (begins || ends || l.qn || l.lost) {
+        if (FILE* f = fopen(kDayLog, "a")) {
+            fseek(f, 0, SEEK_END);
+            size_t size = (size_t)ftell(f);
+            std::string out;
+            char b[80];
+            if (begins) {
+                const time_t s = time(0);
+                struct tm tmv;
+                char d[24] = "";
+                if (localtime_r(&s, &tmv)) strftime(d, sizeof(d), "%Y-%m-%d %H:%M:%S", &tmv);
+                snprintf(b, sizeof(b), "[daynight] logging on, %s, up %lld.%03d\n", d, now / 1000, (int)(now % 1000));
+                daynight::append(size, b, out);
+            }
+            for (int i = 0; i < l.qn; ++i) daynight::append(size, daynight::line(l.q[i]), out);
+            if (l.lost) {
+                snprintf(b, sizeof(b), "[daynight] %u messages not written: too many at once\n", l.lost);
+                daynight::append(size, b, out);
+            }
+            if (ends) daynight::append(size, "[daynight] logging off\n", out);
+            fwrite(out.data(), 1, out.size(), f);
+            fclose(f);
+        }
+    }
+    if (ends) { unlink(kDayStatus); return; }
+    if (!write) return;
+    wrote = now;
+    const std::string s = daynight::status(l, now);
+    const std::string tmp = std::string(kDayStatus) + ".new";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+        if (fclose(f) == 0 && ok) rename(tmp.c_str(), kDayStatus);
+    }
+}
+
+// --trace --fkt (without --notify / --send): the message tap and nothing else. No route, no key handling, none of the
+// files the running nbt_knob keeps, no notification asked of the source master: nothing is sent.
+int traceOnly(long seconds) {
+    static nbt::most::Client most;
+    if (!most.setTap(&onTap, NULL) || !most.start("NBTPROJ_KNOB")) return 3;
+    printf("nbt_knob: listening only, function ids");
+    for (int i = 0; i < g_fkt_n; ++i) printf(" %03X", g_fkt[i]);
+    printf("%s\n", seconds ? "" : ", until SIGTERM");
+    const long long t0 = nowMs();
+    long last = 0;
+    while (!g_stop) {
+        usleep(100000);
+        const long el = (long)((nowMs() - t0) / 1000);
+        if (seconds && el >= seconds) break;
+        if (el - last >= 30) {
+            last = el;
+            printf("[Knob] t=%lds link=%s traced=%u\n", el, nbt::most::linkStateName(most.state()), g_traced);
+        }
+    }
+    printf("nbt_knob: end link=%s traced=%u:", nbt::most::linkStateName(most.state()), g_traced);
+    for (int i = 0; i < g_fkt_n; ++i) printf(" %03X=%u", g_fkt[i], g_fktSeen[i]);
+    printf("\n");
+    fflush(stdout);
+    _exit(0);   // as main's end
+}
+
 int main(int argc, char** argv) {
     long seconds = 0;
     bool trace = false;
@@ -4316,6 +4451,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
             char* s = argv[++i];
             while (*s && g_filter_n < 8) { g_filter[g_filter_n++] = (int)strtoul(s, &s, 16); if (*s == ',') ++s; else break; }
+        }
+        else if (!strcmp(argv[i], "--fkt") && i + 1 < argc) {
+            if (!fktList(argv[++i])) { fprintf(stderr, "--fkt: 1 to 16 function ids in hex, comma separated\n"); return 2; }
         }
         else if (!strcmp(argv[i], "--send") && i + 1 < argc) {
             unsigned v[9]; char hex[400] = "";
@@ -4333,14 +4471,16 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atol(argv[++i]);
         else if (!strcmp(argv[i], "--fifo") && i + 1 < argc) g_fifo = argv[++i];
-        else { fprintf(stderr, "usage: %s --probe | [--seconds N] [--fifo /fs/ram3/...]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s --probe | [--trace [--filter D7,D8] [--fkt C31,222]] [--seconds N] [--fifo /fs/ram3/...]\n", argv[0]); return 2; }
     }
     if (strncmp(g_fifo, "/fs/ram3/", 9) || strstr(g_fifo, "..") || seconds < 0) return 2;
+    if (g_fkt_n && !trace) { fprintf(stderr, "--fkt needs --trace\n"); return 2; }
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_stamp = !trace;
     signal(SIGTERM, onSignal);
     signal(SIGINT, onSignal);
     signal(SIGPIPE, SIG_IGN);
+    if (g_fkt_n && !g_notify_n && sends.empty()) return traceOnly(seconds);
     // The user's mapping: only BACK of the hard keys goes to the phone (unless overridden in the environment).
     setenv("NBT_KEY_MENU", "0", 0);
     setenv("NBT_KEY_OPTIONS", "0", 0);
@@ -4456,9 +4596,13 @@ int main(int argc, char** argv) {
     if (!trace) unlink("/fs/ram3/nbt-aa-call");
     if (trace && !most.setTap(&onTap, NULL)) return 3;
     if (const char* v = getenv("NBT_CAR_GPS")) g_motionOn = !trace && !strcmp(v, "1");
-    if (g_motionOn && !most.setTap(&onMotionTap, NULL)) {
+    if (!trace && !most.setTap(&onStatusTap, NULL) && g_motionOn) {
         g_motionOn = false;
         printf("[Motion] no message tap: no wheel counters or yaw rate for CarPlay\n");
+    }
+    if (!trace) {
+        unlink(kDayStatus);   // a copy's before this one
+        dayNightIfNeeded();   // with the option on: before the first message
     }
     // iDrive's current screen, for the redirected keys (see g_scr)
     if (!trace && (!most.addRoute(0xCF, nbt::most::kAny, nbt::most::kAny, nbt::most::kAny, &onScrStatus, NULL) ||
@@ -4559,6 +4703,7 @@ int main(int argc, char** argv) {
         if (!trace) callSourceIfNeeded(most);
         callIfNeeded();
         motionIfNeeded();
+        if (!trace) dayNightIfNeeded();
         clock_gettime(CLOCK_MONOTONIC, &t);
         long el = (long)(t.tv_sec - t0.tv_sec);
         if (seconds && el >= seconds) break;

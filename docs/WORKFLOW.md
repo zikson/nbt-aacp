@@ -89,6 +89,22 @@ hardware decoder on and off.
 %CAR% "cat /fs/ram3/trace.txt" > trace.txt
 ```
 
+`--filter 05` keeps only that function block (and everything to and from the copy's own device); `--fkt C31,222` with
+`--trace` only these function ids, no exception; such a copy only listens, sends nothing and counts them at its end.
+
+### The car's day / night messages
+
+While the package folder has the file `daynight-log` (looked for once a second), the running nbt_knob notes three Status
+messages of FBlock 05/00 (`src/android_auto/knob/daynight_log.hpp`): `C31` day / night change-over (1 day, 2 night, 0 no
+change), `222` dimmer, `720` light status. The ids come from reading the car's programs; not seen on a car yet. It only
+listens: nothing is sent and no notification asked for, so what the car sends nobody is not there either.
+
+- `logs/daynight.log` in the package folder: a line per message, `<uptime s.mmm> <src>-><dst> 05/00 fkt=C31 op=C len=1: 02`;
+  the same payload again within 2 s (each receiver gets its own copy) is left out. It ends at 256 KB; `logs` is turned over at
+  each start of the head unit.
+- `/fs/ram3/nbt-aa-daynight`: per message `C31 count=<n> age_at=<uptime s of the last> last=<hex>`, then `up=<uptime s when
+  written>`; at most once a second, and only after a message.
+
 ## Hardware decoder
 
 Off by default (software decoding). Applies from the next session: replug the phone or use **Restart service**.

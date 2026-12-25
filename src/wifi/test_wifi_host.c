@@ -775,6 +775,25 @@ static void test_ap(void)
         ap_rx(&ap, nul, 24);
         check("awake again: the rest sent, TIM cleared", g_nout == 2 && !(g_out[1].f[1] & 0x20) &&
               ap.sta.ps_count == 0 && !ap.tim_bit);
+        g_nout = 0;
+        nul[1] = 0x19;   /* it dozes, and we get it at the second try only (Retry) */
+        ap_rx(&ap, nul, 24);
+        ap_from_stack(&ap, eth, 34);
+        check("dozing, told at the second try: the frame is kept", g_nout == 0 && ap.sta.ps_count == 1);
+        {   /* looking for networks while it dozes: a probe request to everyone, without the PM bit */
+            unsigned char probe[30];
+            memset(probe, 0, 30);
+            probe[0] = 0x40;
+            memset(probe + 4, 0xff, 6);
+            memcpy(probe + 10, IPHONE, 6);
+            memset(probe + 16, 0xff, 6);
+            ap_rx(&ap, probe, 26);
+            check("its probe request does not wake it: the frame stays", ap.sta.ps_count == 1);
+        }
+        g_nout = 0;
+        nul[1] = 0x09;   /* awake, at the second try */
+        ap_rx(&ap, nul, 24);
+        check("awake, told at the second try: the frame is sent", g_nout == 1 && ap.sta.ps_count == 0);
     }
     /* ADDBA request: declined */
     {

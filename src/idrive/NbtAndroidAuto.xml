@@ -115,6 +115,8 @@
       <raAction id="4172"/>
       <raAction id="1131"/>
       <raAction id="4404"/>
+      <raAction id="4411"/>
+      <raAction id="4414"/>
       <raAction id="3001"/>
       <hmiAction id="3101" target="61"/>
       <hmiAction id="4461" target="77"/>
@@ -135,6 +137,10 @@
       <raAction id="1105"/>
       <raAction id="736"/>
       <raAction id="739"/>
+      <!-- Cluster and car tests (page 79): the character test's button; its checkbox writes daynight-log -->
+      <hmiAction id="4481" target="79"/>
+      <raAction id="4483"/>
+      <raAction id="4485"/>
     </actions>
     <models>
       <textIdModel id="3" textId="1" preinst="false"/>
@@ -276,6 +282,8 @@
       <textIdModel id="6068" textId="298" preinst="false"/>
       <raBoolModel id="1132"/>
       <raBoolModel id="4405"/>
+      <raBoolModel id="4412"/>
+      <raBoolModel id="4415"/>
       <raBoolModel id="3002"/>
       <textIdModel id="6069" textId="299" preinst="false"/>
       <textIdModel id="6070" textId="300" preinst="false"/>
@@ -290,6 +298,15 @@
       <raBoolModel id="797"/>
       <raBoolModel id="788"/>
       <raBoolModel id="782"/>
+      <!-- Cluster and car tests (page 79): the row and the title, the button, its grey line, the checkbox, three grey
+           lines (free text, English only; plugin) -->
+      <textIdModel id="6075" textId="304" preinst="false"/>
+      <textIdModel id="6076" textId="305" preinst="false"/>
+      <raDataModel id="6080"/>
+      <raBoolModel id="4486"/>
+      <raDataModel id="6081"/>
+      <raDataModel id="6082"/>
+      <raDataModel id="6083"/>
     </models>
     <events>
       <actionEvent id="785" action="727"/>
@@ -416,7 +433,7 @@
           <list id="4100" model="4101" action="4102"/>
           <!-- drive-side: left / right (none: by the car), native_service -->
           <list id="4020" model="4021" action="4022"/>
-          <!-- color-scheme: day / night (none: by the car's lights) -->
+          <!-- color-scheme: auto-parking (by the car's lights, the parking lights too) / day / night (none: by the headlights) -->
           <list id="4040" model="4041" action="4042"/>
           <!-- nbt_decoder's trip / vehicle box: panel-at-start, decoder.panelsize, decoder.panelpage2 (as nbt_knob's overlaySet) -->
           <list id="4140" model="4141" action="4142"/>
@@ -458,7 +475,7 @@
           <checkbox id="828" action="703" model="791" textModel="757" text="Listen to CarPlay / Android Auto"/>
           <!-- -24 .. +24 dB in 3 dB steps, heard while it is turned (changeAction 1111), text by the value -->
           <gauge action="931" changeAction="1111" id="930" model="933" textModel="932"/>
-          <!-- decoder.volpill (Compact) / decoder.novolume (Disabled), none: BMW's popup; nbt_decoder -->
+          <!-- decoder.volpill (Compact: by the phone's kind) / decoder.novolume (Disabled), none: BMW's popup; nbt_decoder -->
           <list id="4080" model="4081" action="4082"/>
           <!-- audio-source f6 (Legacy), none: F3; native_service at its start -->
           <list id="4060" model="4061" action="4062"/>
@@ -510,6 +527,13 @@
           <checkbox id="1130" action="1131" model="1132" text="Show directions in cluster / HUD"/>
           <!-- decoder.speedlimit "both": the phone map's speed limit sign; greyed out while the directions are off -->
           <checkbox id="4403" action="4404" model="4405" text="Show speed limit"/>
+          <!-- cluster-arrival, live: the Android Auto session adds the destination's metres (dest_m, dest_at) to nav.state
+               beside its eta_sec and nbt_cluster sends them with the cluster's own clock to its on-board computer
+               (cluster_arrival.hpp); greyed out while the directions are off -->
+          <checkbox id="4410" action="4411" model="4412" text="Arrival time and distance in the cluster"/>
+          <!-- cluster-plain-letters, live: nbt_cluster's streets and nbt_knob's lists with "c" for a c with a caron, for a
+               cluster that shows "?" for it; not greyed out with the directions off, the lists are there without them -->
+          <checkbox id="4413" action="4414" model="4415" text="Plain letters in the cluster"/>
           <checkbox id="4409" action="1115" model="1116" text="Mute audio when announcing navigation"/>
           <!-- car-gps-on, after a reboot -->
           <checkbox id="3000" action="3001" model="3002" text="Offer CarPlay / Android Auto data from vehicle's GPS"/>
@@ -532,6 +556,7 @@
         <components>
           <label id="900" model="901" text="Options marked * apply after System &gt; Reboot"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <button id="1088" action="1089" model="1090" text="Logging"/>
+          <button id="4480" action="4481" model="6075" text="Cluster and car tests"/>
           <!-- web-server: iDrive in the browser (nbt_remote), at once and at every boot -->
           <checkbox id="3300" action="3301" model="3302" text="Enable web interface on port 8000"/>
           <!-- ssh-server: Dropbear and its sftp-server on the same port, through nbt_remote (docs/REMOTE.md) -->
@@ -559,6 +584,19 @@
           <label id="1096" model="1100" text="Space used: 0.0 MB of 20 MB"><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
           <label id="1097" model="1101" text="Storage: 0 MB free of 0 MB"><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
           <label id="1102" model="1103" text="* Applies after a reboot"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Cluster and car tests: the button has nbt_cluster show its numbered lines (/fs/ram3/nbt-cluster-demo), the grey
+           line says how far it is; daynight-log: nbt_knob logs the car's day / night, dimmer and light messages, their
+           last values in grey while the box is ticked (plugin, every 500 ms while the page has the focus) -->
+      <hmiState id="79" parentId="77" textModel="6075" text="Cluster and car tests">
+        <components>
+          <button id="4482" action="4483" model="6076" text="Start cluster character test"/>
+          <label id="5020" model="6080" text="Shows 12 numbered lines on the cluster, 20 s each"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <checkbox id="4484" action="4485" model="4486" text="Log the car's day / night messages"/>
+          <label id="5021" model="6081" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5022" model="6082" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5023" model="6083" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="44" parentId="42" textModel="753" text="Reset">

@@ -821,8 +821,13 @@ void ap_rx(struct ap* ap, const unsigned char* f, unsigned n)
     if (n < 10)
         return;
     type = (f[0] >> 2) & 3;
-    /* the station's power management bit (11.2.3): in its management and data frames */
-    if (s->state >= 2 && n >= 16 && type != 1 && !memcmp(f + 10, s->mac, 6) && !(f[1] & FC1_RETRY)) {
+    /* the station's power management bit (11.2.3): in its management and data frames to us, also in one that came at the
+     * second try only. Until 2026-12-24 those were left out: the stick had acknowledged the frame, so the iPhone took it that
+     * we know it dozes (or listens on another channel), and what we sent it then was lost; or that we know it is back, and we
+     * kept its frames until its next one. Without aggregation its frames come in order, so a repeated one is not older than
+     * what we know. Not in a probe request: it looks for networks then, and is gone from our channel right after it. */
+    if (s->state >= 2 && n >= 16 && type != 1 && f[0] != FC_PROBE_REQ && !memcmp(f + 4, ap->cfg.bssid, 6) &&
+        !memcmp(f + 10, s->mac, 6)) {
         const int doze = (f[1] & FC1_PM) != 0;
         if (doze != s->dozing) {
             s->dozing = doze;

@@ -27,7 +27,10 @@
 #include "pdc_state.hpp"
 #include "call_cover.hpp"
 #include "vehicle_feed.hpp"
+#include "night_lights.hpp"
 #include "dr_page.hpp"
+#include "chartest_page.hpp"
+#include "daynight_page.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
 #include "lum_probe.hpp"
@@ -202,7 +205,8 @@ unsigned holdText(unsigned text) {
 //       the car's paired phones, a tick each = wireless allowed; Manage Bluetooth devices opens iDrive's own Bluetooth
 //       page), Bring session to front (46, open-on-connect), Keep phone connected (72,
 //       maintain-bt-on, from the next boot)
-//     Display (66): Layout (69), Driver side (48), Suggested Appearance (49), Overlay (74: what
+//     Display (66): Layout (69), Driver side (48), Suggested Appearance (49, color-scheme; Automatic (Parking Light):
+//       dark also with the parking lights, CDS controls.lights, see onHeadlights; from the next start), Overlay (74: what
 //       nbt_decoder's box shows, 78, its side, the frame rate)
 //     Sound (67): Listen to CarPlay / Android Auto (828 / 791, its text by the phone: ticked while the main source is
 //       ours, nbt_knob's nbt-aa-source vs nbt-aa-auxsource; a push asks nbt_knob, nbt-aa-listen, for that source and
@@ -214,9 +218,12 @@ unsigned holdText(unsigned text) {
 //       MEDIA, TEL, NAV, the controller's long press: nbt_knob; see redirectJump), BMW app should (76,
 //       bmw-app)
 //     Navigation (58): Show directions in cluster / HUD (no cluster-nav-off), Show speed limit (decoder.speedlimit),
+//       Arrival time and distance in the cluster (cluster-arrival: the Android Auto session adds the destination's metres
+//       to nav.state beside its seconds and nbt_cluster sends them with the cluster's clock to its on-board computer),
+//       Plain letters in the cluster (cluster-plain-letters: nbt_cluster's streets and nbt_knob's lists, "č" as "c"),
 //       the car's GPS (car-gps-on, see CdsSubscribe; after a reboot), Dead reckoning (61, see kDrState)
-//     System (42): Developer Options (77: Logging, 56; the web server, web-server: web-server.sh of the slot starts
-//       nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
+//     System (42): Developer Options (77: Logging, 56; Cluster and car tests, 79, see kTestsButton; the web server,
+//       web-server: web-server.sh of the slot starts nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
 //       kDpi; rounded corners; Favourites first), Reset (44: every setting to its default, no device used),
 //       Reboot (33 / 34), About (52: the slots, Reboot and use slot B / A, 53)
 //   A row with a value is a list of one row, drawn as two plain columns (no rule of ours); its push opens
@@ -269,9 +276,10 @@ const unsigned kSettingsState=40, kSystemState=42, kResetState=44;
 const unsigned kPageBit=1024;
 const struct { unsigned state; const char* name; } kPages[]={{65,"connections focus"},{66,"display focus"},{67,"sound focus"},
     {68,"interaction focus"},{58,"navigation focus"},{77,"developer options focus"},{74,"overlay focus"},{70,"usb devices focus"},
-    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"}};
+    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"},
+    {79,"cluster and car tests focus"}};
 const int kPageCount=sizeof(kPages)/sizeof(kPages[0]);
-const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6;
+const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6, kTestsPageBit=kPageBit<<12;
 // The ticks of the lists: iDrive's own checkbox pictures (PreinstImageID), and the check mark of a selection page's
 // chosen option with its empty picture. rulesLink() reads them from the car's widget file by the widgets' names
 // (rulespatch::tickPictures: checkablebutton2d, selectionlist2d); no number of ours (owner 2026-12-23). 0: none.
@@ -313,6 +321,13 @@ const char* const kDrReset="/fs/ram3/nbt-aa-dr-reset";
 const char* const kDrKept="carplay/wheel-scale";           // in the package
 const char* const kDrLive="/fs/ram3/nbt-aa-location-status";   // nbt_carplay, every 10 s while it runs
 enum { kTxtUseSlotA=150, kTxtUseSlotB=151, kTxtAskSlotA=152, kTxtAskSlotB=153 };   // make_aa_entry_resources.py
+// Developer Options > Cluster and car tests (page 79): "Start cluster character test" asks nbt_cluster for its numbered
+// lines (chartest_page.hpp: the web page's demo file, with another number at every press), the grey line under it says
+// how far they are. "Log the car's day / night messages" (daynight-log, nbt_knob, live) and under it, only while it is
+// ticked, the last of the car's day / night, dimmer and light messages (daynight_page.hpp). Both files are read every
+// 500 ms while the page has the focus.
+const unsigned kTestsButton=4483, kTestsLines=1+daynight::kLines;
+const unsigned kTestsLine[kTestsLines]={5020,5021,5022,5023}, kTestsModel[kTestsLines]={6080,6081,6082,6083};
 char g_aboutSlot=0;     // the slot About's button offers: set at About's focus
 char g_pendingSlot=0;   // "Reboot and use slot B / A": set by page 53's focus, cleared by page 33's (plain Reboot)
 bool g_pendingUninstall=false;   // "Uninstall": set by page 45's focus, consumed by page 34's reboot focus
@@ -614,7 +629,75 @@ bool onVin(void*,const bmw::BasicString<unsigned short>& v){
     if(ok&&rename(VIN7_FILE ".tmp",VIN7_FILE)==0){strcpy(last,vin7);plog("vehicle.VIN: its last 7 characters given to nbt_wifi",0);}
     return true;
 }
-bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);return true;}
+// Suggested Appearance "Automatic (Parking Light)" (Display, color-scheme "auto-parking", kSchemeChoice; not the default):
+// only with it chosen at the subscription (CdsSubscribe, g_parkLightsOn), CDS controls.lights is followed too and its
+// "parking" value counts as the headlights in the same file (night_lights.hpp): the readers take the word as Automatic,
+// and a forced Always Light / Always Dark stays as it is. With any other choice controls.lights is not subscribed and
+// onHeadlights writes the file as before, so a change to it applies from the next start. Chosen at the start, a change
+// away from it and back applies at once: the menu's pick (choiceListAction, Reset values) writes the file again from the
+// last values, and both handlers read the choice again with every value (the web page, another process). The rule
+// car-tested on one F10 (2026-12-19). The handlers and the menu share g_lights and the file under g_lightsMu: which
+// thread delivers the CDS values, and whether it is the menu's, is not known here, so they are held either way.
+bool g_parkLightsOn=false;   // controls.lights subscribed at this start (unsubscribe() follows it)
+nightlights::Lights g_lights;
+pthread_mutex_t g_lightsMu=PTHREAD_MUTEX_INITIALIZER;
+void lightsFile(){
+    char b[200];const size_t n=nightlights::text(g_lights,b,sizeof(b));
+    if(!n)return;
+    const int fd=open("/fs/ram3/nbt-aa-headlights",O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd>=0){write(fd,b,n);close(fd);}
+}
+// with g_lightsMu held: the choice now; true when the rule was switched (logged once)
+bool lightsRule(){
+    const bool on=choiceGet(kChoices[kSchemeChoice])==kSchemeParking;
+    if(!nightlights::rule(g_lights,g_parkLightsOn,on))return false;
+    plog(on?"color-scheme auto-parking again: the parking lights count from now on"
+           :"color-scheme no longer auto-parking: the parking lights no longer count, the headlights only",0);
+    return true;
+}
+// the menu changed the choice (choiceListAction, Reset values): with the rule at this start, the file at once
+void lightsScheme(){
+    if(!g_parkLightsOn)return;
+    pthread_mutex_lock(&g_lightsMu);
+    if(lightsRule()&&nightlights::written(g_lights))lightsFile();
+    pthread_mutex_unlock(&g_lightsMu);
+}
+bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){
+    if(!g_parkLightsOn){cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);return true;}
+    char text[160];cdsText(v,text,sizeof(text));
+    char line[200];snprintf(line,sizeof(line),"CDS %s = '%s'","controls.headlights",text);
+    pthread_mutex_lock(&g_lightsMu);
+    plog(line,0);
+    lightsRule();
+    nightlights::headlights(g_lights,text);
+    lightsFile();   // one write: the readers never see the headlights' 0 while the parking lights say night
+    pthread_mutex_unlock(&g_lightsMu);
+    return true;
+}
+// controls.lights also changes with the high beam and the fog lights: logged and written only when "parking" changes
+// (written also with the rule switched since, as the menu does; with the rule off the value is kept for its return)
+bool onLights(void*,const bmw::BasicString<unsigned short>& v){
+    static bool unreadable=false;
+    char text[160];cdsText(v,text,sizeof(text));
+    pthread_mutex_lock(&g_lightsMu);
+    const bool switched=lightsRule()&&nightlights::written(g_lights);
+    if(nightlights::field(text,"parking")<0){
+        if(!unreadable){unreadable=true;char line[220];snprintf(line,sizeof(line),"CDS controls.lights = '%s': no parking value in it, night by the headlights only",text);plog(line,0);}
+        if(switched)lightsFile();
+        pthread_mutex_unlock(&g_lightsMu);
+        return true;
+    }
+    if(!nightlights::parking(g_lights,text)){
+        if(switched)lightsFile();
+        pthread_mutex_unlock(&g_lightsMu);
+        return true;
+    }
+    char line[200];snprintf(line,sizeof(line),"CDS %s = '%s'","controls.lights",text);
+    plog(line,0);
+    if(switched||g_lights.on)lightsFile();
+    pthread_mutex_unlock(&g_lightsMu);
+    return true;
+}
 // the drive mode (Comfort / Sport / Eco Pro): nbt_cluster draws everything again when it changes, as the KOMBI keeps the
 // colour each part had when it was drawn (owner 2026-12-21: orange and white mixed in Sport); not known to come on every NBT
 bool onDriveMode(void*,const bmw::BasicString<unsigned short>& v){cdsLog("driving.mode","/fs/ram3/nbt-aa-drivemode",v);return true;}
@@ -934,6 +1017,8 @@ public:
         bmw::BasicString<char> dm("driving.mode");
         bmw::CdsDelegate ddm={app,&onDriveMode};
         g_gpsOn=flagSet(kFlagCarGps);   // before the handlers: the first values may come at once
+        g_parkLightsOn=choiceGet(kChoices[kSchemeChoice])==kSchemeParking;   // once: unsubscribe() follows it
+        nightlights::clear(g_lights);
         app->cdsAddPropertyChangedEventHandler(g,0,dg);
         app->cdsAddPropertyChangedEventHandler(p,0,dp);
         app->cdsAddPropertyChangedEventHandler(d,0,dd);
@@ -952,10 +1037,16 @@ public:
             bmw::CdsDelegate dt={app,kGpsFns[i]};
             app->cdsAddPropertyChangedEventHandler(t,0,dt);
         }
+        if(g_parkLightsOn){
+            bmw::BasicString<char> t("controls.lights");
+            bmw::CdsDelegate dt={app,&onLights};
+            app->cdsAddPropertyChangedEventHandler(t,0,dt);
+        }
         registered=true;
         if(g_gpsOn)app->post(&g_gpsReport,30000);
         plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display, vehicle.VIN and the trip computer registered",0);
         if(g_gpsOn)plog("CDS handlers for the car's GPS registered (car-gps-on)",0);
+        if(g_parkLightsOn)plog("CDS handler for controls.lights registered (color-scheme auto-parking)",0);
     }
     void unsubscribe() {
         if(!app||!registered)return;
@@ -974,6 +1065,7 @@ public:
             app->cdsRemovePropertyChangedEventHandler(t);
         }
         for(int i=0;g_gpsOn&&i<2;++i){bmw::BasicString<char> t(kGpsNames[i]);app->cdsRemovePropertyChangedEventHandler(t);}
+        if(g_parkLightsOn){bmw::BasicString<char> t("controls.lights");app->cdsRemovePropertyChangedEventHandler(t);}
     }
 };
 CdsSubscribe g_cds;
@@ -1025,6 +1117,7 @@ public:
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
     unsigned shownText, shownListenText, shownTitle; int shownBox[kBoxCount], shownListen, shownListenEnabled;
     char shownDr[drpage::kLines][drpage::kWidth]; int shownDrReset;   // page 61's lines as last set (-1: not yet)
+    char shownTests[kTestsLines][daynight::kWidth];   // page 79's lines as last set
     char shownStep[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
     long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
     Checker checker;
@@ -1039,6 +1132,7 @@ public:
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
         shownStep[0]=0;
+        memset(shownTests,0,sizeof(shownTests));
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
         for(int i=0;i<kBoxCount;++i){shownBox[i]=-1;boxSlots[i].e=this;boxSlots[i].i=i;}
         for(int c=0;c<kChoiceCount;++c){shownChoice[c]=shownRow[c]=-1;rowSlots[c].e=this;rowSlots[c].c=c;}
@@ -1144,6 +1238,7 @@ public:
             shownListenEnabled=en;
         }
         if(menuMask&512)drModels(force);
+        if(menuMask&kTestsPageBit)testsModels(force);
         if(menuMask&kUsbPageBit)usbRows(false,force);
         if(menuMask&kForgetPageBit)usbRows(true,force);
         if(menuMask&kBtPageBit)btRows(force);
@@ -1280,6 +1375,46 @@ public:
         }
         if(force||reset!=shownDrReset)app->setProperty(kDrButton,kPropEnabled,reset?*yes:*no);
         shownDrReset=reset;
+    }
+    // Cluster and car tests: its lines, each only when it changed; the empty ones (the box not ticked) are hidden
+    void testsModels(bool force) {
+        char text[1200],line[kTestsLines][daynight::kWidth];
+        memset(line,0,sizeof(line));
+        smallText(chartest::kStatus,text,sizeof(text));
+        chartest::label(text,line[0],sizeof(line[0]));
+        if(flagSet(kFlagDayNightLog)){
+            smallText(daynight::kStatus,text,sizeof(text));
+            daynight::lines(text,mono_s(),line+1);
+        }
+        static bmw::Parcel* yes=new bmw::Parcel(true);
+        static bmw::Parcel* no=new bmw::Parcel(false);
+        for(unsigned i=0;i<kTestsLines;++i){
+            if(!force&&!strcmp(line[i],shownTests[i]))continue;
+            app->updateModel(kTestsModel[i],line[i]);
+            if(force||!line[i][0]!=!shownTests[i][0])app->setProperty(kTestsLine[i],kPropVisible,line[i][0]?*yes:*no);
+            strcpy(shownTests[i],line[i]);
+            if(i==0)plog(line[i],0);   // not the others: their ages change all the time
+        }
+    }
+    // "Start cluster character test": the request, whole or not at all (one press per 300 ms)
+    static bool testsAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kTestsButton);return true;}
+        e->lastBoxMs=tm;
+        char text[64],tmp[64];
+        const int n=chartest::request(tm,text,sizeof(text));
+        snprintf(tmp,sizeof(tmp),"%s.tmp",chartest::kRequest);
+        const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+        bool ok=false;
+        if(fd>=0){
+            ok=n>0&&write(fd,text,(size_t)n)==n;
+            close(fd);
+            ok=ok&&rename(tmp,chartest::kRequest)==0;
+            if(!ok)unlink(tmp);
+        }
+        plog("cluster character test requested, written",ok?1:0);
+        return true;
     }
     // the hold state's view at its focus: full screen, with or without a session (user 2026-12-04: the page without a
     // session looked different in normal view; one look for every status). The hidden flag is cleared either way
@@ -1493,6 +1628,7 @@ public:
         e->lastBoxMs=tm;
         if(!listRow(p,ch.name,&row)||row<0||row>=ch.n)return true;
         choiceSet(ch,row);
+        if(slot->c==kSchemeChoice)lightsScheme();   // away from Automatic (Parking Light) or back: at once
         e->showModels(false);
         return true;
     }
@@ -1671,6 +1807,7 @@ public:
         const bool web=flagSet(kFlagWebServer)||flagSet(kFlagSshServer), dpi=resetAll();
         if(web)webServerSync();
         plog("settings reset to their defaults",0);
+        lightsScheme();   // Suggested Appearance: Automatic again
         if(dpi)e->reconnectForDpi(kDpiMin+dpiChoice().def*kDpiStep);
         e->showModels(true);
         e->backAdvanced.go(300);
@@ -4351,6 +4488,8 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kDrState,kFocus,onDr);
     app->addHandler(kDrYes,onDrYes);
     app->addHandler(kDrNo,onDrNo);
+    bmw::ActionDelegate onTests={&entry,&Entry::testsAction};
+    app->addHandler(kTestsButton,onTests);
     for(unsigned i=0;i<kHoldCount;++i){
         bmw::ActionDelegate onHold={&entry.slots[i],&Entry::holdFocus};
         bmw::ActionDelegate onHoldVisible={&entry.slots[i],&Entry::holdVisibility};
