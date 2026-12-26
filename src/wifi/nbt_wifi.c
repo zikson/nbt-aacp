@@ -203,25 +203,101 @@ static volatile int g_sta_joined;
 static unsigned char g_lease[10];
 static volatile int g_lease_valid;
 
+/* What goes to nbt_carplay waits here for link_writer(): the thread that reads the stick never waits for nbt_carplay
+ * (2026-12-24; its socket holds little, and the stick has to keep what it receives meanwhile, the RTL8188EU in 9 KB) */
+#define LINKQ (512u * 1024u)
+#define LINKQ_KEEP 8192u   /* of it for the other records when frames have filled it */
+static unsigned char g_lq[LINKQ];
+static unsigned g_lq_at, g_lq_n, g_lq_most, g_lq_dropped;   /* with g_link_m; the most and the dropped of these 30 s */
+static pthread_cond_t g_lq_c = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t g_send_m = PTHREAD_MUTEX_INITIALIZER;   /* a send in link_writer(); taken after g_link_m */
+
 static void link_send(unsigned type, const void* p, unsigned n)
 {
     unsigned char b[3 + WL_MAX];
     const unsigned k = wl_put(b, sizeof(b), type, p, n);
     pthread_mutex_lock(&g_link_m);
     if (g_client >= 0 && k) {
-        unsigned at = 0;
-        while (at < k) {
-            const ssize_t r = send(g_client, b + at, k - at, 0);
+        if (g_lq_n + k > LINKQ - (type == WL_FRAME_TO_STACK ? LINKQ_KEEP : 0))
+            ++g_lq_dropped;
+        else {
+            const unsigned at = (g_lq_at + g_lq_n) % LINKQ, i = k < LINKQ - at ? k : LINKQ - at;
+            memcpy(g_lq + at, b, i);
+            memcpy(g_lq, b + i, k - i);
+            g_lq_n += k;
+            if (g_lq_n > g_lq_most)
+                g_lq_most = g_lq_n;
+            pthread_cond_signal(&g_lq_c);
+        }
+    }
+    pthread_mutex_unlock(&g_link_m);
+}
+
+/* This thread runs before the head unit's pages and the picture's decoding (10 and 11): what the stick has received or is
+ * to send does not wait for them. The sound's thread in nbt_carplay has 18 and 21, the USB stack 21. */
+static void before_others(int prio)
+{
+    struct sched_param p;
+    int policy;
+    if (!pthread_getschedparam(pthread_self(), &policy, &p)) {
+        p.sched_priority = prio;
+        pthread_setschedparam(pthread_self(), SCHED_RR, &p);
+    }
+}
+
+static void* link_writer(void* arg)
+{
+    static unsigned char b[16384];
+    (void)arg;
+    before_others(19);
+    for (;;) {
+        unsigned n, at = 0;
+        int c;
+        pthread_mutex_lock(&g_link_m);
+        while (!g_lq_n || g_client < 0)
+            pthread_cond_wait(&g_lq_c, &g_link_m);
+        c = g_client;
+        n = g_lq_n < LINKQ - g_lq_at ? g_lq_n : LINKQ - g_lq_at;
+        if (n > sizeof(b))
+            n = sizeof(b);
+        memcpy(b, g_lq + g_lq_at, n);
+        g_lq_at = (g_lq_at + n) % LINKQ;
+        g_lq_n -= n;
+        pthread_mutex_lock(&g_send_m);
+        pthread_mutex_unlock(&g_link_m);
+        while (at < n) {
+            const ssize_t r = send(c, b + at, n - at, 0);
             if (r <= 0) {
-                say("link: nbt_carplay's socket broke");
-                close(g_client);
-                g_client = -1;
+                if (r < 0 && errno == EINTR)
+                    continue;
+                shutdown(c, SHUT_RDWR);   /* link_thread() closes it */
                 break;
             }
             at += (unsigned)r;
         }
+        pthread_mutex_unlock(&g_send_m);
     }
-    pthread_mutex_unlock(&g_link_m);
+    return 0;
+}
+
+/* before the program ends: what waits is still sent */
+static void link_flush(void)
+{
+    int i, n = 1;
+    for (i = 0; i < 25 && n; ++i) {
+        usleep(20000);
+        pthread_mutex_lock(&g_link_m);
+        n = g_client >= 0 && g_lq_n;
+        pthread_mutex_unlock(&g_link_m);
+    }
+}
+
+/* the largest buffer the stack gives a socket (it refuses more than its limit altogether) */
+static void socket_room(int s, int what)
+{
+    int n;
+    for (n = 262144; n >= 32768 && setsockopt(s, SOL_SOCKET, what, &n, sizeof(n)); n -= 32768) {
+    }
 }
 
 /* WIFI_AP_FILE for wired nbt_carplay (through .tmp + rename); removed when the access point goes down */
@@ -427,6 +503,7 @@ static void* rx_thread(void* arg)
 {
     static unsigned char b[24 * 512];
     (void)arg;
+    before_others(20);
     while (g_rx_run && !g_sc.gone && !wusb_gone(g_usb) && !wusb_wedged(g_usb)) {
         const int n = g_rtw88 ? rtw88_nbt_rx(rx_frame) : wusb_in(g_usb, b, sizeof(b), 500);
         int at = 0;
@@ -466,6 +543,7 @@ static void* link_thread(void* arg)
     }
     chmod(g_socket, 0600);
     say("link: waiting for nbt_carplay on %s", g_socket);
+    before_others(19);
     while (!g_stop) {
         static struct wl_reader r;
         unsigned char buf[4096];
@@ -483,17 +561,11 @@ static void* link_thread(void* arg)
                 continue;
             }
         }
-        {
-            const int sbuf = 262144;
-            setsockopt(c, SOL_SOCKET, SO_SNDBUF, &sbuf, sizeof(sbuf));
-            setsockopt(c, SOL_SOCKET, SO_RCVBUF, &sbuf, sizeof(sbuf));
-        }
+        socket_room(c, SO_SNDBUF);
+        socket_room(c, SO_RCVBUF);
         pthread_mutex_lock(&g_link_m);
-        if (g_client >= 0) {
-            say("link: a new nbt_carplay replaces the old one");
-            close(g_client);
-        }
         g_client = c;
+        g_lq_n = 0;
         pthread_mutex_unlock(&g_link_m);
         say("link: nbt_carplay connected");
         link_up_send();
@@ -553,12 +625,14 @@ static void* link_thread(void* arg)
                 break;
         }
         pthread_mutex_lock(&g_link_m);
-        if (g_client == c) {
-            close(c);
-            g_client = -1;
-            say("link: nbt_carplay went");
-        }
+        g_client = -1;
+        g_lq_n = 0;
         pthread_mutex_unlock(&g_link_m);
+        shutdown(c, SHUT_RDWR);   /* a send in link_writer() ends */
+        pthread_mutex_lock(&g_send_m);
+        close(c);
+        pthread_mutex_unlock(&g_send_m);
+        say("link: nbt_carplay went");
     }
     close(ls);
     unlink(g_socket);
@@ -803,7 +877,13 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
         }
         if (t >= next_stats) {
             char air[80] = "";
+            unsigned most, dropped;
             next_stats = t + 30000;
+            pthread_mutex_lock(&g_link_m);
+            most = g_lq_most;
+            dropped = g_lq_dropped;
+            g_lq_most = g_lq_dropped = 0;
+            pthread_mutex_unlock(&g_link_m);
             if (g_rtw88) {
                 int dbm;
                 unsigned rate, failed;
@@ -813,9 +893,11 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
             }
             /* the station's own frames and everything heard (a busy channel: others' beacons and data) */
             say("wifi: %llu transfers in, %llu frames (%llu management, %llu data, %llu other), %llu reports; station %s, "
-                "%llu frames in (%llu never came), %llu out (%llu dropped while it dozed)%s", g_rx_transfers, g_rx_frames,
+                "%llu frames in (%llu never came), %llu out (%llu dropped while it dozed)%s; to nbt_carplay in these 30 s: "
+                "%u KB waited at most, %u dropped", g_rx_transfers, g_rx_frames,
                 g_ap.rx_mgmt, g_ap.rx_data, g_ap.rx_other, g_rx_c2h, g_ap.sta.state == 3 ? "connected" : g_ap.sta.state ? "joining" : "none",
-                g_ap.sta.rx_frames, g_ap.sta.rx_missed, g_ap.sta.tx_frames, g_ap.sta.ps_dropped, air);
+                g_ap.sta.rx_frames, g_ap.sta.rx_missed, g_ap.sta.tx_frames, g_ap.sta.ps_dropped, air, (most + 1023) / 1024,
+                dropped);
         }
         usleep(20000);
     }
@@ -924,14 +1006,7 @@ static int run_onboard(const struct wifi_conf* conf)
     g_phone_ms = 0;
     if (onboard_start(conf, mac, &channel))
         return -1;
-    {   /* before the picture's decoding, so frames do not wait for it (the sound's thread in nbt_carplay has 18) */
-        struct sched_param p;
-        int policy;
-        if (!pthread_getschedparam(pthread_self(), &policy, &p)) {
-            p.sched_priority = 19;
-            pthread_setschedparam(pthread_self(), SCHED_RR, &p);
-        }
-    }
+    before_others(19);
     dhcp_init(&g_dhcp, mac, (const unsigned char*)"\xc0\xa8\x69\x01", (const unsigned char*)"\xff\xff\xff\x00", 10, 99,
               3600);
     say("wifi: access point \"%s\" up on channel %u, BSSID %s, the head unit's own module", conf->ssid, channel,
@@ -988,7 +1063,7 @@ int main(int argc, char** argv)
     long long seen = 0;   /* when the stick was found */
     const char* since = getenv("NBT_STICK_SINCE");
     long long first = since ? atoll(since) : 0;   /* when native_service saw it, for the first one found (<= 0: not known) */
-    pthread_t lt;
+    pthread_t lt, lw;
     setvbuf(stdout, 0, _IOLBF, 0);
     for (i = 1; i < argc; ++i) {
         const char* v = i + 1 < argc ? argv[i + 1] : 0;
@@ -1044,7 +1119,7 @@ int main(int argc, char** argv)
         say("wifi: \"%s\", the head unit's own module (%s)", conf.ssid, conf_path);
     else
         say("wifi: \"%s\", channel %u, country %s (%s)", conf.ssid, conf.channel, conf.country, conf_path);
-    if (pthread_create(&lt, 0, link_thread, 0))
+    if (pthread_create(&lw, 0, link_writer, 0) || pthread_create(&lt, 0, link_thread, 0))
         return 1;
     if (g_onboard) {
         int wait = 10;   /* s; longer each time up to 5 minutes: every try is some 15 lines in the log */
@@ -1054,6 +1129,7 @@ int main(int argc, char** argv)
                     usleep(200000);
                 wait = wait < 150 ? wait * 2 : 300;
             }
+        link_flush();
         unlink(g_socket);
         unlink(WIFI_AP_FILE);
         say("wifi: stopped");
@@ -1103,6 +1179,7 @@ int main(int argc, char** argv)
                 sleep(1);
         }
     }
+    link_flush();
     wusb_stop();
     unlink(g_socket);
     unlink(WIFI_AP_FILE);

@@ -35,6 +35,7 @@
 #include "cp_crypto.h"
 #include "cp_tel.h"
 #include "mbedtls/platform_util.h"
+#include "../android_auto/night_mode.h"
 
 #define MAIN_UUID "e5f7a68d-7b0f-4305-984b-974f677a150b"
 #define DEVICE_ID (g_opt.device_id[0] ? g_opt.device_id : "02:00:00:00:00:02")
@@ -1430,7 +1431,8 @@ void airplay_request_ui(const char* url)
 
 /* Night mode (user 2026-12-06: "Color scheme" in Advanced, color-scheme in the package: "day" / "night"; none =
  * Automatic, by the headlights as for Android Auto: the HMI plugin writes CDS controls.headlights to
- * /fs/ram3/nbt-aa-headlights as '{"headlights":N}', 0 = day). The iPhone is told with the command setNightMode
+ * /fs/ram3/nbt-aa-headlights as '{"headlights":N}', 0 = day; "auto-sensor" = by the car's own day / night signal, which
+ * nbt_knob hears; the rule is night_mode.h's, Android Auto's too). The iPhone is told with the command setNightMode
  * {params: {nightMode: bool}} on the event connection, once it is up and whenever the value changes (checked once a
  * second, airplay_night_poll from nbt_carplay's watch thread), as ChairPlay (GPL-3.0, upstream AirPlaySession
  * setNightMode: a pending value sent when the event channel is ready) does; /info declares the automatic UI and map
@@ -1439,26 +1441,23 @@ void airplay_request_ui(const char* url)
 #define HEADLIGHTS_FILE "/fs/ram3/nbt-aa-headlights"
 static int g_night_told = -1;   /* what the iPhone was told on this event connection; -1 nothing yet */
 
+/* a file's text into b; 0 when it is not there or empty */
+static const char* night_text(const char* path, char* b, unsigned size)
+{
+    const int n = file_read(path, b, size - 1);
+    if (n <= 0)
+        return 0;
+    b[n] = 0;
+    return b;
+}
+
 /* 1 night, 0 day, -1 unknown (Automatic without the headlights' value: the iPhone keeps its own) */
 static int night_wanted(const char** why)
 {
-    char b[96];
-    int n = file_read(COLOR_SCHEME_FILE, b, sizeof(b) - 1);
-    const char* p;
-    if (n > 0) {
-        b[n] = 0;
-        if (!strncmp(b, "night", 5)) { *why = "Color scheme: Night"; return 1; }
-        if (!strncmp(b, "day", 3)) { *why = "Color scheme: Day"; return 0; }
-    }
-    n = file_read(HEADLIGHTS_FILE, b, sizeof(b) - 1);
-    if (n <= 0)
-        return -1;
-    b[n] = 0;
-    p = strstr(b, "\"headlights\":");
-    if (!p || p[13] < '0' || p[13] > '9')
-        return -1;
-    *why = "Automatic, the headlights";
-    return atoi(p + 13) != 0;
+    char s[96], b[96];
+    const char* const scheme = night_text(COLOR_SCHEME_FILE, s, sizeof(s));
+    const int n = nbt_night_mode(scheme, nbt_night_by_car(scheme) ? night_text(NBT_NIGHT_CAR_FILE, b, sizeof(b)) : 0, 0, why);
+    return n >= 0 ? n : nbt_night_mode(scheme, 0, night_text(HEADLIGHTS_FILE, b, sizeof(b)), why);   /* the headlights */
 }
 
 void airplay_night_poll(void)

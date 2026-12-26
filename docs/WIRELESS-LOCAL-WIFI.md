@@ -268,7 +268,17 @@ Frames to the iPhone go at MCS 7 (OFDM 54 to a station without HT); management a
 falls back to lower rates after failed tries. Aggregation is declined (ADDBA answered with status 37), so the iPhone
 sends single frames; A-MSDU is taken. Encryption is done by nbt_wifi (CCMP in software, Mbed TLS), not by the chip.
 The firmware's IQ calibration runs once after the start. Power save: frames for a dozing iPhone are kept (up to 64),
-the beacon's TIM tells it, a PS-Poll or its waking up releases them.
+the beacon's TIM tells it, a PS-Poll or its waking up releases them. Whether it dozes says the power management bit of its
+frames to us, also of those that came at the second try only (the stick has acknowledged them, so the iPhone takes it that
+we know), and not of its probe requests.
+
+Nothing on the way waits for anything slower (every stick). A stick keeps what it receives only for a moment; what does not
+fit is lost although the iPhone sent it well.
+- `wifi_usb.c` gives the next read to the USB stack as soon as one is over, before anybody looks at what came.
+- What goes to nbt_carplay waits in a ring of 512 KB for a thread of its own: its socket holds some 8 KB, and with
+  nbt_carplay busy the thread that reads the stick stood still with it.
+- The threads run before the head unit's pages and the picture's decoding (10 and 11): the USB library's 21, reading the
+  stick 20, to and from nbt_carplay 19.
 
 ## Logs
 
@@ -280,7 +290,9 @@ In `/fs/ram3/nbt-aa-native/`. With persistent logging on (System > Developer Opt
   `wifi: access point "BMW ..." up on channel 36, BSSID ..., WPA2-PSK (CCMP)`,
   `wifi: <MAC> associated (AID 1, HT, WMM), starting the WPA2 handshake`, `wifi: <MAC> handshake message 2 ok, sending 3`,
   `wifi: <MAC> connected (WPA2, AID 1)`, `wifi: DHCP ACK 192.168.105.10 to <MAC>`, `wifi: station <MAC> joined, handshake done`;
-  every 30 s the transfers / frames counts; `rtwn: ...` lines are the ported driver's own errors. With the T3U:
+  every 30 s the transfers / frames counts (`never came` = numbers missing in what the iPhone sent; `to nbt_carplay in
+  these 30 s: 14 KB waited at most, 0 dropped` = how full the ring was); `rtwn: ...` lines are the ported driver's own
+  errors. With the T3U:
   `wifi: RTL8812BU found, started in 5 s (after BMW's media launcher has reset it)`, `rtw88: chip 0c493d35 (cut 3),
   2 RF paths, RFE 3, crystal 27: starting it` (what rtw88 read from the chip; these values are the owner's stick on a
   PC), `rtw88: the firmware takes no commands (mailbox .., MCU ...., functions ....): not started` (the stick is
@@ -315,13 +327,15 @@ Commands (`%CAR%` from [WORKFLOW.md](WORKFLOW.md#ssh-shortcut); the head unit ha
 
 On a PC (WSL / Linux, gcc; the build lines are in the files' headers):
 
-- `src/wifi/test_wifi_host.c` (61 checks): WPA2 / CCMP against the IEEE 802.11i passphrase and PRF vectors, RFC 3394
+- `src/wifi/test_wifi_host.c` (88 checks): WPA2 / CCMP against the IEEE 802.11i passphrase and PRF vectors, RFC 3394
   key wrap and the IEEE 802.11 CCMP vector; the link records in random pieces; `wifi.conf` parsing and validation;
   DHCP (offer, ack with its options and checksums, a second station, NAK); the access point with a scripted iPhone:
   beacon contents, probe answers, authentication, association, the whole 4-way handshake against a supplicant written
   in the test (its own PTK and MIC, GTK unwrapped), CCMP data both ways, replay counters per TID, multicast under the
   GTK, power save (TIM, PS-Poll, More Data), ADDBA declined, the silence and handshake timeouts, an association without
   RSN refused.
+- `src/wifi/test_wifi_usb_host.c` (12 checks): `wifi_usb.c` against a pretend USB stack: 20000 transfers, each once and in
+  order, the next read always with the stack before one is looked at; errors, refusals, the end with a read under way.
 - `src/wifi/rtw88/test_kcompat_host.c`: `kcompat.h` against the kernel's definitions where rtw88 depends on their
   exact result: `bcd2bin` of the low byte (its Tx power by rate table), `bool` as `_Bool`, and
   `read_poll_timeout_atomic` making as many reads as the kernel's (it counts the delays, not the time a USB read

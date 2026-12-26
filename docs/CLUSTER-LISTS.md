@@ -3,6 +3,8 @@
 Texts: emoji and symbols the cluster shows as "?" (hearts, stars, arrows, bullets; a contact "Iubi ♥" showed as
 "Iubi ?", car 2026-12-19) are left out of every row, the gaps they leave closed; then the cluster's 25 characters
 (`kombi::putText`, `ctext::symbol`). The web page's Live view shows the list as sent (docs/REMOTE.md).
+With Navigation > "Plain letters in the cluster" (`cluster-plain-letters`, off by default, read at each list) letters
+outside Latin-1 go as plain ones, č as c, before the cut (`ctext::plainLetters`; not tried in a car yet).
 
 nbt_knob (2026-12-03, not car-tested as a whole) sends the instrument cluster lists of its own in the format
 iDrive's HMI uses for the steering wheel's lists: the phone list, the call screens, the radio's station list, the

@@ -52,8 +52,10 @@ inline void put16(std::vector<uint8_t>& v, unsigned x) { v.push_back((uint8_t)(x
 
 // UTF-8 to UTF-16BE, at most kMaxChars characters. Left out, with the space they leave (owner 2026-12-19: "Iubi \u2764\ufe0f"
 // showed as "Iubi ?"): emoji and anything outside the BMP, the symbols the cluster shows as '?' (ctext::symbol: hearts,
-// stars, arrows, bullets, variation selectors), a broken sequence; until then each was '?'
-inline void putText(std::vector<uint8_t>& v, const std::string& s) {
+// stars, arrows, bullets, variation selectors), a broken sequence; until then each was '?'. A letter and its combining
+// accent go as one letter, as in a street (ctext::joinAccent; not seen in a list yet). plainOnly: cluster-plain-letters,
+// "č" as "c" (ctext::plainLetters), before the cut
+inline void putText(std::vector<uint8_t>& v, const std::string& s, bool plainOnly = false) {
     std::vector<unsigned> out;
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = (unsigned char)s[i];
@@ -72,21 +74,23 @@ inline void putText(std::vector<uint8_t>& v, const std::string& s) {
         }
         i += len;
         if (bad || cp == 0 || cp > 0xFFFF || (cp >= 0xD800 && cp <= 0xDFFF) || ctext::symbol(cp)) cp = ' ';
+        if (ctext::joinAccent(out, cp)) continue;
         if (cp == ' ' && (out.empty() || out.back() == ' ')) continue;
         out.push_back(cp);
     }
     while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (plainOnly) out = ctext::plainLetters(out);
     for (size_t i = 0; i < out.size() && i < (size_t)kMaxChars; ++i) put16(v, out[i]);
 }
 
-inline std::vector<uint8_t> content(uint8_t id, const std::vector<Row>& rows) {
+inline std::vector<uint8_t> content(uint8_t id, const std::vector<Row>& rows, bool plainOnly = false) {
     std::vector<uint8_t> v(3, 0);
     for (size_t i = 0; i < rows.size(); ++i) {
         const Row& r = rows[i];
         put16(v, (unsigned)(i + 1));
         v.push_back(id); v.push_back(r.ct); v.push_back(r.tf1); v.push_back(r.tf2);
         v.push_back(0);
-        putText(v, r.text);
+        putText(v, r.text, plainOnly);
         put16(v, 0);
         v.push_back(r.sym);
     }

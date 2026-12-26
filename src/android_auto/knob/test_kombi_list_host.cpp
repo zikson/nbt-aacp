@@ -97,6 +97,28 @@ int main() {
     r.push_back(textRow("Iubi \xe2\x9d\xa4\xef\xb8\x8f", true));   // Iubi and a red heart (U+2764 U+FE0F)
     s = content(0x01, r);
     check("a heart after a name", std::vector<uint8_t>(s.begin() + 10, s.begin() + 22), "0049007500620069000000ff");
+    // a letter and its combining accent as one letter; one that makes none, or stands alone, left out with no second space
+    r.clear();
+    r.push_back(textRow("\xcc\x81" "Petrovic\xcc\x81 \xcc\x81 q\xcc\x81", true));
+    s = content(0x01, r);
+    check("combining accents", std::vector<uint8_t>(s.begin() + 10, s.begin() + 32), "0050006500740072006f007600690107002000710000");
+    // joined before the cut at 25 characters
+    r.clear();
+    r.push_back(textRow("abcdefghijklmnopqrstuvwxe\xcc\x81yz", true));
+    s = content(0x01, r);
+    check("an accent on the 25th character", std::vector<uint8_t>(s.begin() + 56, s.begin() + 62), "007800e90000");
+    // cluster-plain-letters: "Đoić" + accent form "ć" as "Djoicc", é stays; without it as before
+    r.clear();
+    r.push_back(textRow("\xc4\x90oi\xc4\x87" "c\xcc\x81\xc3\xa9", true));
+    s = content(0x01, r, true);
+    check("plain letters", std::vector<uint8_t>(s.begin() + 10, s.begin() + 26), "0044006a006f00690063006300e90000");
+    s = content(0x01, r);
+    check("plain letters off", std::vector<uint8_t>(s.begin() + 10, s.begin() + 24), "0110006f00690107010700e90000");
+    // ... before the cut: 24 letters and đ are 26 characters then, the j is cut
+    r.clear();
+    r.push_back(textRow("abcdefghijklmnopqrstuvwx\xc4\x91", true));
+    s = content(0x01, r, true);
+    check("plain letters before the cut", std::vector<uint8_t>(s.begin() + 56, s.begin() + 62), "007800640000");
     printf("%d of %d checks passed\n", g_n - g_fail, g_n);
     return g_fail ? 1 : 0;
 }
