@@ -711,6 +711,15 @@ static void testMenu() {
     check("the speed limit: an older choice is on", menu::json('a').find("\"4404\":1") != string::npos);
     menu::act(1131, 0, false, 'a');
     check("the speed limit greyed while the directions are off", menu::json('a').find(",4403") != string::npos);
+    check("plain letters in the cluster: not greyed then (the lists), its file", menu::json('a').find(",4413") == string::npos && menu::json('a').find("\"4414\":0") != string::npos &&
+                             menu::act(4414, 1, false, 'a') == menu::kDone && Has::f(pkg + "/cluster-plain-letters") && menu::json('a').find("\"4414\":1") != string::npos &&
+                             menu::act(4414, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/cluster-plain-letters"));
+    // "Cluster and car tests" (page 79): the box and its file; the test's button is iDrive's only, the page here greys it
+    check("the day / night log: off, its file, never greyed", menu::json('a').find("\"4485\":0") != string::npos && menu::json('a').find(",4484") == string::npos &&
+                             menu::act(4485, 1, false, 'a') == menu::kDone && Has::f(pkg + "/daynight-log") && menu::json('a').find("\"4485\":1") != string::npos &&
+                             menu::act(4485, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/daynight-log"));
+    check("the cluster character test: not from here", menu::act(4483, 1, false, 'a') == menu::kUnknown && menu::json('a').find("\"4483\"") == string::npos && !Has::f(ram + "/nbt-cluster-demo"));
+    menu::act(4485, 1, false, 'a');   // for "reset leaves no file" below
     check("a selection page: its options, each with what it does", j.find("\"4127\":{\"action\":4129,\"one\":1,\"rows\":[[1,\"Automatic\",\"Maintains connection only for Android Auto\"],"
                                                                           "[0,\"Always\",\"Maintains connection for CarPlay and Android Auto\"]]}") != string::npos);
     check("the playback methods", j.find("\"4067\":{\"action\":4069,\"one\":1,\"rows\":[[1,\"Automatic\",\"Override Online Entertainment (F3)\"],[0,\"Legacy\",\"Override Rear-seat Entertainment (F6)\"]]}") != string::npos);

@@ -89,6 +89,49 @@ hardware decoder on and off.
 %CAR% "cat /fs/ram3/trace.txt" > trace.txt
 ```
 
+`--filter 05` keeps only that function block (and everything to and from the copy's own device); `--fkt C31,222` with
+`--trace` only these function ids, no exception; such a copy only listens, sends nothing and counts them at its end.
+
+### The car's day / night messages
+
+While the package folder has the file `daynight-log` (looked for once a second), the running nbt_knob notes three Status
+messages of FBlock 05/00 (`src/android_auto/knob/daynight_log.hpp`): `C31` day / night change-over (1 day, 2 night, 0 no
+change), `222` dimmer, `720` light status. The ids come from reading the car's programs; not seen on a car yet. It only
+listens: nothing is sent and no notification asked for, so what the car sends nobody is not there either.
+
+- `logs/daynight.log` in the package folder: a line per message, `<uptime s.mmm> <src>-><dst> 05/00 fkt=C31 op=C len=1: 02`;
+  the same payload again within 2 s (each receiver gets its own copy) is left out. It ends at 256 KB; `logs` is turned over at
+  each start of the head unit.
+- `/fs/ram3/nbt-aa-daynight`: per message `C31 count=<n> age_at=<uptime s of the last> last=<hex>`, then `up=<uptime s when
+  written>`; at most once a second, and only after a message.
+
+### The car's climate messages
+
+Developer Options > Cluster and car tests > "Log the car's climate messages" (off by default) is the file `climate-log` in
+the package folder. Two programs log while it is there, both only listening: nothing is sent by this project's code. The
+function ids, the names and the car data names come from reading the car's programs; neither they nor the layouts have
+been seen on a car yet, so everything is logged as it comes and nothing is decoded.
+
+- nbt_knob, every message of FBlock 71 its message tap sees (`src/android_auto/knob/climate_log.hpp`), any instance,
+  function and operation; a message in several segments and the car's own send reports are left out, as for the day / night
+  ones. `logs/climate.log`, a line per message: `<uptime s.mmm> <src>-><dst> 71/<inst> fkt=222 AirConditionDRStatus op=C
+  len=3: 010203` (`op`: 0 Set, 1 Get, C Status, F Error; the first 48 bytes). The same message again within 2 s is left
+  out; it ends at 256 KB.
+- `/fs/ram3/nbt-aa-climate`: `climate msgs=<n> functions=<n> other=<n> age_at=<uptime s of the last> last=<its function>`,
+  then a line per function heard (the 19 known ones and 13 more; `other` counts the messages of any further ones, which are
+  still logged), then `up=`; at most once a second, and only after a message.
+- the plugin, eleven car data (CDS) names (`src/idrive/climate_cds.hpp`: `climate.*`, `controls.defrostRear`,
+  `sensors.temperatureInterior`). `logs/climate-cds.log`, a line per new value: `<uptime s.mmm> CDS climate.ACMode = '<text>'`;
+  the same value again is left out, one name takes 20 KB at most in a start, the file ends at 256 KB. For such a name
+  iDrive's own program may read the value from the climate control (its own request on the bus, a Get).
+- The page shows the current values in three grey lines under the counts, as numbers as the car gives them (`-`: no value,
+  an error answer or a text that cannot be read); what a number means is not known yet.
+- The box works at once, both ways, within a second. The names stay asked for until the next start; unticked, their values
+  are left out.
+- `climate-log.trying` in the package folder is there from before the plugin asks for the names until 20 s after it. Found
+  at a start, the last try did not finish: the names are not asked for, the plugin log and the page say so, and unticking
+  and ticking the box tries again. A head unit switched off within these 20 s looks the same.
+
 ## Hardware decoder
 
 Off by default (software decoding). Applies from the next session: replug the phone or use **Restart service**.

@@ -4,6 +4,48 @@ Versions are named after the build date of the installer payload. Since 2026-12-
 GitHub build's name (`2026.12.07.17-b345a1ff`: UTC date, run number, commit) with `+CLEAN` or `+DIRTY`; iDrive's
 Settings > About shows it for each slot.
 
+## Unreleased (fork valinet/nbt-android-auto)
+
+- Display > Suggested Appearance has another choice, Automatic (Light Sensor): dark and light follow the car's own day /
+  night signal, the one the instrument cluster follows, not the headlights, so driving with the lights on by day stays
+  light. Automatic is still the default and goes by the headlights, and so does the new choice on a car that does not send
+  the signal. The signal and that it changes together with the cluster: car (one F10 with a 6WB cluster, 2026-12-26); the
+  choice itself: host, not driven yet.
+- Cluster: a character test in the running nbt_cluster (`mode=chartest` in `/fs/ram3/nbt-cluster-demo`): twelve texts in
+  Latin-1, UTF-16, UTF-8 and the RDS table one after the other in the street field, to see which letters a cluster draws;
+  the cluster's answers are in its log. Without that file nothing changes: host; car on one F10 (6WB, 2026-12-26): the
+  Latin-1 and UTF-16 lines were drawn as sent (Serbian, Central European, Cyrillic, Greek), the UTF-8 and RDS ones as "?".
+- Controller: with the file `daynight-log` in the package folder nbt_knob logs the car's day / night, dimmer and light
+  messages on the MOST bus (05/00 C31, 222, 720) to `logs/daynight.log`, listening only; without it nothing changes: host;
+  car on one F10 (2026-12-26): all three arrive, and C31 changed with the cluster's day / night look, not with the headlights.
+- Developer Options > Cluster and car tests > "Log the car's climate messages" (`climate-log`, off by default): nbt_knob logs
+  what the climate function block (71) says on the MOST bus to `logs/climate.log`, and the plugin the values of eleven car
+  data names of the climate to `logs/climate-cds.log`; grey lines under the option say how many came. Listening only,
+  nothing is sent by this project's code; what the bytes mean is not known and not shown. Names and ids come from reading
+  the car's programs, not yet seen on a car: host, not tried in the car.
+- The same option also shows the climate's current values in three grey lines (A/C, set temperatures, inside and outside,
+  seat heat), as numbers as the car gives them; what a number means is not known yet: host, not tried in the car.
+- Cluster and HUD: a street with "ć" showed "c?" in its place on a 6WB (car, 2026-12-25, Google Maps on Android Auto):
+  the phone sends the letter and its accent as two characters. They now go as the one letter they make (car,
+  2026-12-26, the same F10: the street shows its "ć"), in the cluster's lists (song titles, names) too: host, not
+  tried in the car.
+- Navigation > "Arrival time and distance in the cluster" (off by default): with Android Auto guiding, the arrival
+  time and the distance to the destination in the cluster's on-board computer, and the cluster's arrival mark beside
+  the fuel gauge, as BMW's navigation sends them (NavStd D10); the arrival is the cluster's own clock plus the phone's
+  seconds, cut to the minute: host; car on one F10 (original NBT, 6WB) on an older test/next, not tried on this
+  version. Not tried: imperial units, a cluster set to the 12-hour clock, a 6WA.
+- Navigation > "Plain letters in the cluster" (off by default), for a cluster that shows "?" for letters such as č š ž đ:
+  streets and the cluster's lists go with c s z dj instead. Letters the cluster has (é ü ö ß) and other scripts stay:
+  host, not tried in the car. No cluster is known that needs it: the F10 it was made for draws these letters (character
+  test, 2026-12-26); its "?" was the bare accent of the entry above.
+- Android Auto with the car's GPS: a standing car keeps its position on the phone past 30 s, with speed 0 (the car's GPS
+  gives no new line then), and a car that stopped is no longer sent at the speed of its last line: host; car on one F10
+  (original NBT, 6WB) on an older test/next (the position stayed while standing), not tried on this version.
+- Android Auto with the car's GPS: the heading is read as CarPlay's is, checked against the way driven, and no longer
+  sent as degrees (up to 105 degrees off); one `AA_GPS` log line says how the car counts it, never a heading: car (F10,
+  original NBT, NBT_O16255A, a Samsung phone on the cable, 2026-12-25: right on the phone's map while guiding, by eye, no
+  log read; reversing and a car that counts another way not driven).
+
 ## 2026.12.25.154
 
 The build before the last three changes (fc1b5bbd) was driven in an F10 for 24 minutes on wireless CarPlay without a fault.

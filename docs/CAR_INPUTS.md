@@ -353,7 +353,9 @@ the automatic UI and map appearance in `/info` (`uiAppearanceMode`, `uiAppearanc
 `mapAppearanceSetting` = 0 in the display), as ChairPlay does (GPL-3.0, `D:\Personal\ChairPlay\upstream`:
 `AirPlaySession.setNightMode`, `AirPlayInfoPlist`, `docs/TANG21_APPEARANCE.md`; car-tested there on a BYD). Our code:
 `cp_airplay.c`, `airplay_night_poll`. The value comes from "Color scheme" in Advanced (Day / Night), or, with
-Automatic, from the headlights (as Android Auto's).
+Automatic, from the headlights (as Android Auto's). "Suggested Appearance" > Automatic (Parking Light) counts the
+parking lights as the headlights too (from the plugin's next start): car-tested on one F10 with Android Auto on an older
+test/next, not with CarPlay.
 
 **In the car** (CarPlay connected, Apple Maps open in CarPlay):
 
@@ -364,6 +366,23 @@ Automatic, from the headlights (as Android Auto's).
 2. Color scheme > Day: CarPlay should turn light again. Then Automatic, and switch the headlights on and off.
 
 **Send back:** the output of step 1 and whether CarPlay changed each time.
+
+## day-night-signal
+
+**Known from one car** (F10 with a 6WB cluster, NBT_O16255A, 2026-12-26): the car sends its own day / night decision on
+the MOST bus: FBlock 05 instance 00, function C31, Status, one byte (1 day, 2 night, 0 no change), from 3002. It changed
+in the same moment as the cluster's look, went to day while the low beam was still on, and the light switch did not move
+it. nbt_knob writes it to `/fs/ram3/nbt-aa-daynight-car`; Display > Suggested Appearance > Automatic (Light Sensor)
+follows it (`night_mode.h`), and the headlights while the file is not there.
+
+**To confirm:** whether other cars and clusters send it, and that the phone follows it.
+
+**In the car**, with Automatic (Light Sensor) chosen, once by day and once after dark (or in a long tunnel):
+```
+%CAR% "cat /fs/ram3/nbt-aa-daynight-car; grep DayNight /fs/ram3/nbt-aa-native/knob.log"
+```
+
+**Send back:** the output, the car and its cluster, and whether the phone's picture changed together with the cluster.
 
 ## media-key-url
 

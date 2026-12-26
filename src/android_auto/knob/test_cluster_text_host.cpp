@@ -2,6 +2,8 @@
 //   - every street Latin-1 can hold goes out byte for byte as nbt_cluster sent it before (its toIso / fitStreet of
 //     2026-12-10, copied below);
 //   - the rest (Chinese #11 / #38, Korean #71, Romanian #54) in UTF-16BE instead of "????";
+//   - a letter and its combining accent as the one letter they make (compose);
+//   - with cluster-plain-letters, letters outside Latin-1 as plain ones (plainLetters), and without it as before;
 //   - with nav-street-name, the street name a road with its cue offers over its road number (preferStreet);
 //   - the distance as BMW's guidance rounds and writes it (bmwDistance).
 //   g++ -std=gnu++0x -Wall -Wextra -I. test_cluster_text_host.cpp -o /tmp/tc && /tmp/tc
@@ -129,6 +131,79 @@ int main() {
           bytes("00 00 53 00 74 00 72 00 2e 00 20 00 4d 01 03 00 72 01 03 02 19 00 65 02 19 00 74 00 69 00 00"));
     check("Romanian, 17 characters: cut on the word as before",
           ctext::street("Bulevardul Ro\xc8\x99u Nou"), bytes("00 00 42 00 75 00 6c 00 65 00 76 00 61 00 72 00 64 00 75 00 6c 00 20 00 52 00 6f 02 19 00 75 00 00"));
+
+    // a letter and a combining accent after it (Google Maps' ć is c + U+0301; the 6WB drew "c?", car 2026-12-25) go as
+    // the one letter they make
+    check("Petrovic\xcc\x81" "a", ctext::street("Petrovic\xcc\x81" "a"),
+          bytes("00 00 50 00 65 00 74 00 72 00 6f 00 76 00 69 01 07 00 61 00 00"));
+    check("C\xcc\x81" "ira", ctext::street("C\xcc\x81" "ira"), bytes("00 01 06 00 69 00 72 00 61 00 00"));
+    check("Cafe\xcc\x81: Latin-1 again", ctext::street("Cafe\xcc\x81"), bytes("01 43 61 66 e9 00"));
+    check("two accents on a letter", ctext::street("Nguye\xcc\x82\xcc\x83n"),
+          bytes("00 00 4e 00 67 00 75 00 79 1e c5 00 6e 00 00"));
+    check("Cyrillic \xd0\xb8 + breve", ctext::street("\xd0\xb8\xcc\x86"), bytes("00 04 39 00 00"));
+    check("no such letter: the accent left out", ctext::street("Aq\xcc\x81" "b"), bytes("01 41 71 62 00"));
+    check("the second accent makes none: the first stays", ctext::street("e\xcc\x81\xcc\xb2x"), bytes("01 e9 78 00"));
+    check("an accent with nothing before it", ctext::street("\xcc\x81" "Ab \xcc\x81" "c"), bytes("01 41 62 20 63 00"));
+    check("an accent alone", ctext::street("\xcc\x81"), bytes("01 00"));
+    check("one-character letters as they came", ctext::coded(ctext::compose(ctext::codePoints("\xc4\x87\xc4\x8d\xc5\xa1\xc5\xbe\xc4\x91\xc3\xa9 \xe4\xb8\xad"))),
+          bytes("00 01 07 01 0d 01 61 01 7e 01 11 00 e9 00 20 4e 2d 00 00"));
+    // ... joined before the street is measured: cut where the same street in one-character letters is
+    const int px[] = { ctext::k6wbStreetPx, ctext::k6wbStreetPxPicture };
+    for (size_t i = 0; i < 2; ++i) {
+        const std::vector<unsigned> two = ctext::fitStreet(ctext::codePoints("Ulica Petrovic\xcc\x81" "a i Petrovic\xcc\x81" "a c\xcc\x81" "c\xcc\x81" "c\xcc\x81" "c\xcc\x81" "c\xcc\x81" "c\xcc\x81"), px[i], ctext::px6wb);
+        const std::vector<unsigned> one = ctext::fitStreet(ctext::codePoints("Ulica Petrovi\xc4\x87" "a i Petrovi\xc4\x87" "a \xc4\x87\xc4\x87\xc4\x87\xc4\x87\xc4\x87\xc4\x87"), px[i], ctext::px6wb);
+        check("6WB: accents cut as one-character letters", ctext::coded(two), ctext::coded(one));
+        check("6WB: ... and it was cut", one.size() < 30 ? "cut" : "whole", "cut");
+    }
+
+    // cluster-plain-letters: letters outside Latin-1 as plain ones, however the phone writes them; off: UTF-16 as before
+    const struct { const char* one; const char* two; const char* on; const char* off; } plain[] = {
+        { "Petrovi\xc4\x87" "a", "Petrovic\xcc\x81" "a", "Petrovica", "00 00 50 00 65 00 74 00 72 00 6f 00 76 00 69 01 07 00 61 00 00" },
+        { "\xc5\xa0" "arca", "S\xcc\x8c" "arca", "Sarca", "00 01 60 00 61 00 72 00 63 00 61 00 00" },
+        { "\xc5\xbdi\xc4\x8dka", "Z\xcc\x8cic\xcc\x8cka", "Zicka", "00 01 7d 00 69 01 0d 00 6b 00 61 00 00" },
+        { "\xc4\x90or\xc4\x91" "a", "\xc4\x90or\xc4\x91" "a", "Djordja", "00 01 10 00 6f 00 72 01 11 00 61 00 00" },   // no accent form
+        { "\xc4\x8c" "a\xc4\x8d" "ak", "C\xcc\x8c" "ac\xcc\x8c" "ak", "Cacak", "00 01 0c 00 61 01 0d 00 61 00 6b 00 00" } };
+    for (size_t i = 0; i < sizeof(plain) / sizeof(*plain); ++i) {
+        const std::string on = std::string("\x01") + plain[i].on + std::string(1, '\0');
+        check(plain[i].on, ctext::street(plain[i].one, 15, true), on);
+        check(plain[i].on, ctext::street(plain[i].two, 15, true), on);
+        check(plain[i].on, ctext::street(plain[i].one), bytes(plain[i].off));
+        check(plain[i].on, ctext::street(plain[i].two), bytes(plain[i].off));
+    }
+    check("plain: Latin-1's letters stay", ctext::street("Caf\xc3\xa9 \xc3\xbc\xc3\xb6\xc3\x9f \xc3\xb0", 15, true), bytes("01 43 61 66 e9 20 fc f6 df 20 f0 00"));
+    check("plain: a letter + accent Latin-1 has", ctext::street("Cafe\xcc\x81", 15, true), bytes("01 43 61 66 e9 00"));
+    // two accents: the one Latin-1 has a letter for is kept (ệ ậ ế, ǿ), else none (ự, ṩ)
+    check("plain: two accents", ctext::street("\xe1\xbb\x87\xe1\xba\xad\xe1\xba\xbf\xc7\xbf\xe1\xbb\xb1\xe1\xb9\xa9", 15, true), bytes("01 ea e2 ea f8 75 73 00"));
+    check("plain: letters with a spelling of their own", ctext::coded(ctext::plainLetters(ctext::codePoints(
+              "\xc5\x81\xc5\x82 \xc5\x92\xc5\x93 \xc4\xb0\xc4\xb1 \xc4\xa6\xc4\xa7 \xc5\xa6\xc5\xa7 \xc5\x8a\xc5\x8b \xc4\xb2\xc4\xb3 \xc4\xbf\xc5\x80 \xc4\xb8 \xc5\x89 \xc5\xbf"))),
+          std::string("\x01") + "Ll OEoe Ii Hh Tt Nn IJij Ll q 'n s" + std::string(1, '\0'));
+    // other scripts stay, those that are a letter + accent in Unicode too (й ё, ό); beside them č still goes as c
+    const char* const other[] = { "\xd0\x9c\xd0\xb8\xd1\x80\xd0\xbd\xd1\x8b\xd0\xb9 \xd1\x91", "\xce\x9f\xce\xb4\xcf\x8c\xcf\x82", "\xe4\xb8\xad\xe5\xb1\xb1\xe8\xb7\xaf" };
+    for (size_t i = 0; i < 3; ++i) {
+        check("plain: another script", ctext::street(other[i], 15, true), ctext::coded(ctext::codePoints(other[i])));
+        check("plain: another script, off", ctext::street(other[i]), ctext::coded(ctext::codePoints(other[i])));
+    }
+    check("plain: Cyrillic and \xc4\x8d", ctext::street("\xd0\x9c\xd0\xb8\xd1\x80 \xc4\x8c" "a\xc4\x8d" "ak", 15, true),
+          bytes("00 04 1c 04 38 04 40 00 20 00 43 00 61 00 63 00 61 00 6b 00 00"));
+    {   // the whole BMP: only Latin letters outside Latin-1 change, and what they become has Latin-1 bytes
+        int wrong = 0, changed = 0;
+        for (unsigned c = 1; c < 0x10000; ++c) {
+            const std::vector<unsigned> to = ctext::plainLetters(std::vector<unsigned>(1, c));
+            if (to.size() == 1 && to[0] == c) continue;
+            ++changed;
+            if (!((c >= 0x100 && c < 0x250) || (c >= 0x1E00 && c < 0x1F00)) || to.empty()) ++wrong;
+            for (size_t k = 0; k < to.size(); ++k) if (!ctext::isoByte(to[k])) ++wrong;
+        }
+        check("plain: the whole BMP", wrong == 0 && changed > 300 ? "ok" : "wrong", "ok");
+    }
+    {   // measured as sent: 16 đ fit the 6WB's 298 px, as "dj" (25 px each) they do not
+        std::string one, two;
+        for (int i = 0; i < 16; ++i) { one += "\xc4\x91"; two += "dj"; }
+        const std::vector<unsigned> on = ctext::fitStreet(ctext::codePoints(one), ctext::k6wbStreetPx, ctext::px6wb, true);
+        check("plain: cut as the letters sent", ctext::coded(on), ctext::coded(ctext::fitStreet(ctext::codePoints(two), ctext::k6wbStreetPx, ctext::px6wb)));
+        check("plain: ... and it was cut", on.size() < 32 && ctext::width(on, on.size(), ctext::px6wb) <= ctext::k6wbStreetPx ? "cut" : "whole", "cut");
+        check("plain: off, the same street whole", ctext::coded(ctext::fitStreet(ctext::codePoints(one), ctext::k6wbStreetPx, ctext::px6wb)), ctext::coded(ctext::codePoints(one)));
+    }
 
     // broken input: as toIso, a sequence cut off at the end is left out (the road is cut at 120 bytes) and so is a byte
     // that starts none; outside the BMP '?'

@@ -72,7 +72,8 @@ enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlag500mA, kFlagMini, kFlagCarGps,
-            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
+            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer,
+            kFlagClusterArrival, kFlagPlainLetters, kFlagDayNightLog, kFlagClimateLog, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -80,7 +81,8 @@ const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start"
                                      "voice-off","media-to-phone","session-logs","resume-back",
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
-                                     "decoder.panelpage2","touchpad","ssh-server"};
+                                     "decoder.panelpage2","touchpad","ssh-server","cluster-arrival",
+                                     "cluster-plain-letters","daynight-log","climate-log"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
 // 2026-12-21 (owner: devices are chosen one by one, the cluster's options are automatic) also gate-on ("Connect
 // automatically"), wifi.off, wifi-onboard.on, bmw-to-fav8 (now bmw-app), hud-lanes, hud.on, hud-modern-3d,
@@ -123,7 +125,9 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4407,4408,kFlagAltOverlay,true},{4411,4412,kFlagClusterArrival,true},
+                    {4414,4415,kFlagPlainLetters,true},{4485,4486,kFlagDayNightLog,true},
+                    {4488,4489,kFlagClimateLog,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
@@ -134,10 +138,11 @@ const Forward kForwards[]={{kFlagMediaPhone,"MEDIA button","Opens current music 
 const int kForwardCount=sizeof(kForwards)/sizeof(kForwards[0]);
 const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=4172;
 // rows greyed out while another flag is there (set) or not (!set): "Phone button shows Favourites first" while the
-// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" while the directions are off, Dead
-// reckoning without the car's GPS
+// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" and "Arrival time and
+// distance in the cluster" while the directions are off, Dead reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
-const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4410,kFlagNavOff,true},
+                         {3100,kFlagCarGps,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it
@@ -147,7 +152,7 @@ const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // base + 2, the action event that opens the page base + 3 (its combined action's raAction base + 5); the page's list
 // base + 7, its raListModel base + 8, its raAction base + 9 (its value: the row). name and shown: the row's two
 // texts (the box has room for about 15 letters: emulator 2026-12-22, see rules_patch.hpp); titles and about: an option's two lines (a line of about has room for
-// about 58 letters). All English, as free text.
+// about 46 letters: the list in the emulator, 2026-12-26). All English, as free text.
 struct Choice { const char* file; const char* name; int n, def; unsigned base, page; bool stays;
                 const char* const* values; const char* const* shown; const char* const* titles; const char* const* about; };
 const char* const kOpenValues[]={"never","startup","always"};      // nbt_knob (openMode)
@@ -161,16 +166,23 @@ const char* const kSideShown[]={"Automatic","Left-hand","Right-hand"};
 const char* const kSideTitles[]={"Automatic","Left-hand drive","Right-hand drive"};
 const char* const kSideAbout[]={"Adjusts image based on steering wheel positioning","Driver sits on the left",
                                 "Driver sits on the right"};
-const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
-const char* const kSchemeShown[]={"Automatic","Always Light","Always Dark"};
-const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on","Suggests light mode at all times",
-                                  "Suggests dark mode at all times"};
+// patch 57: night mode; its readers (aa_video_capture.cpp car_night, cp_airplay.c night_wanted) take "day" / "night" and
+// any other word as Automatic; with "auto-parking" the plugin counts the parking lights as the headlights (kSchemeChoice),
+// with "auto-sensor" the readers go by the car's own day / night signal (night_mode.h)
+const char* const kSchemeValues[]={"auto","auto-parking","auto-sensor","day","night"};
+const char* const kSchemeShown[]={"Automatic","Auto (Parking)","Light Sensor","Always Light","Always Dark"};
+const char* const kSchemeTitles[]={"Automatic","Automatic (Parking Light)","Automatic (Light Sensor)","Always Light",
+                                   "Always Dark"};
+const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on",
+                                  "Also dark with parking lights, after a reboot",
+                                  "Suggests dark mode when the cluster is dark",
+                                  "Suggests light mode at all times","Suggests dark mode at all times"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
 const char* const kAudioSourceShown[]={"Automatic","Legacy"};
 const char* const kAudioSourceAbout[]={"Override Online Entertainment (F3)","Override Rear-seat Entertainment (F6)"};
 const char* const kVolumeValues[]={"bmw","compact","off"};         // nbt_decoder: the volume popup
 const char* const kVolumeShown[]={"Regular","Compact","Disabled"};
-const char* const kVolumeAbout[]={"Displays a BMW-like overlay over the image","Displays a compact overlay at the top of the image",
+const char* const kVolumeAbout[]={"Displays a BMW-like overlay over the image","Displays a compact overlay in the phone's look",
                                   "Does not show any overlay on the image"};
 const char* const kLayoutValues[]={"full","split","mini"};         // native_service, nbt_carplay, nbt_decoder
 const char* const kLayoutShown[]={"Full screen","Split screen","MINI"};
@@ -194,7 +206,7 @@ const char* const kBmwAbout[]={"Go back to the previous screen in iDrive","Opens
                                "The session will remain on screen"};
 const Choice kChoices[]={{"open-on-connect","Bring session to front",3,1,4000,46,false,kOpenValues,kOpenShown,kOpenShown,kOpenAbout},
                          {"drive-side","Driver side",3,0,4020,48,false,kSideValues,kSideShown,kSideTitles,kSideAbout},
-                         {"color-scheme","Suggested Appearance",3,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeShown,kSchemeAbout},
+                         {"color-scheme","Suggested Appearance",5,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeTitles,kSchemeAbout},
                          {"audio-source","Playback method",2,0,4060,57,false,kAudioSourceValues,kAudioSourceShown,kAudioSourceShown,kAudioSourceAbout},
                          {"decoder.volpill","Show volume changes",3,0,4080,64,false,kVolumeValues,kVolumeShown,kVolumeShown,kVolumeAbout},
                          {"mini-screen","Layout",3,0,4100,69,false,kLayoutValues,kLayoutShown,kLayoutShown,kLayoutAbout},
@@ -215,7 +227,8 @@ static inline unsigned choiceListAction(const Choice& c) { return c.base+9; }
 //     until 2026-12-06: Legacy), for a car without sound on F3. native_service reads audio-source once at its start
 //     (so: after a reboot). With F6 this plugin still takes over Multimedia's Online Entertainment row.
 //   "Show volume changes" (kVolumeChoice): Regular (BMW's popup, no file), Compact (decoder.volpill: PR 148's top
-//     pill) or Disabled (decoder.novolume); nbt_decoder reads each file every second.
+//     pill with CarPlay, Android Auto's own look with Android Auto) or Disabled (decoder.novolume); nbt_decoder reads
+//     each file every second.
 //   "Layout" (kLayoutChoice): Full screen (no file), Split screen (split800: the 800x480 picture at the left, iDrive's
 //     own on the right) or MINI (mini-screen: 1200x480 in the middle), as boot.sh, nbt_carplay, native_service and
 //     nbt_decoder read them; MINI wins when both are there. From the next connection (native_service's
@@ -226,6 +239,10 @@ static inline unsigned choiceListAction(const Choice& c) { return c.base+9; }
 //     cluster's overlay menu: None = no panel-at-start; All = decoder.panelsize "full"; Vehicle = decoder.panelpage2
 //     (the small box on its second page); Trip = neither. The session that runs follows at once
 //     (/fs/ram3/nbt-aa-panel-off, nbt-aa-panel-page2).
+// "Suggested Appearance" (kSchemeChoice) is one file with the value. Its second option (kSchemeParking, auto-parking) is
+//     Automatic with the parking lights counted as the headlights (aa_entry_plugin.cpp CdsSubscribe, night_lights.hpp):
+//     chosen from the next start on, a change away from it and back at once.
+const int kSchemeChoice=2, kSchemeParking=1;   // its index in kChoices, the parking option's index
 const int kAudioSourceChoice=3, kVolumeChoice=4, kLayoutChoice=5, kBtChoice=6, kOverlayChoice=7;   // indexes in kChoices
 // "Audio gain" (Sound, user 2026-12-08): a gauge (component 930).
 // Its raGaugeModel 933 holds the level in dB (-24 .. +24, increment 3, as the XML says); its changeAction 1111 fires
