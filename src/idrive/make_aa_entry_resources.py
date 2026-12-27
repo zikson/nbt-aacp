@@ -131,6 +131,11 @@ GERMAN = {
     300: 'Deinstallieren',
     301: 'CarPlay / Android Auto entfernen?',
     302: 'Deinstallation konnte nicht vorgemerkt werden',
+    304: 'Kombi- und Fahrzeugtests',
+    305: 'Zeichentest im Kombi starten',
+    306: 'Diagnose-Lesetest (Motor)',
+    307: 'Beim Verbinden eines Telefons, im Stil des Autos',
+    308: 'Neu, lief nur in einem MINI. Gilt nach Neustart',
 }
 ENGLISH = {
     1: 'CarPlay / Android Auto',
@@ -248,6 +253,11 @@ ENGLISH = {
     301: 'Uninstall CarPlay / Android Auto support?',
     302: 'Could not queue the uninstall',
     303: '(no entries)',
+    304: 'Cluster and car tests',
+    305: 'Start cluster character test',
+    306: 'Diagnostic read test (engine unit)',
+    307: "Shown while a phone connects, in the car's look",
+    308: 'New, ran only in a MINI. Applies after a reboot',
 }
 # "Android Auto DPI" (Developer Options, user 2026-12-08): the gauge's text by its value, 100 .. 200 in 10 DPI steps
 # (aa_entry_plugin.cpp kDpi: DPI_FIRST + step)

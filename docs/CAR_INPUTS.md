@@ -353,7 +353,9 @@ the automatic UI and map appearance in `/info` (`uiAppearanceMode`, `uiAppearanc
 `mapAppearanceSetting` = 0 in the display), as ChairPlay does (GPL-3.0, `D:\Personal\ChairPlay\upstream`:
 `AirPlaySession.setNightMode`, `AirPlayInfoPlist`, `docs/TANG21_APPEARANCE.md`; car-tested there on a BYD). Our code:
 `cp_airplay.c`, `airplay_night_poll`. The value comes from "Color scheme" in Advanced (Day / Night), or, with
-Automatic, from the headlights (as Android Auto's).
+Automatic, from the headlights (as Android Auto's). "Suggested Appearance" > Automatic (Parking Light) counts the
+parking lights as the headlights too: car-tested on one F10 with Android Auto on an older
+test/next, not with CarPlay.
 
 **In the car** (CarPlay connected, Apple Maps open in CarPlay):
 
@@ -364,6 +366,29 @@ Automatic, from the headlights (as Android Auto's).
 2. Color scheme > Day: CarPlay should turn light again. Then Automatic, and switch the headlights on and off.
 
 **Send back:** the output of step 1 and whether CarPlay changed each time.
+
+## day-night-signal
+
+**Known from one car** (F10 with a 6WB cluster, NBT_O16255A, 2026-12-26): the car sends its own day / night decision on
+the MOST bus: FBlock 05 instance 00, function C31, Status, one byte (1 day, 2 night, 0 no change), from 3002. It changed
+in the same moment as the cluster's look and went to day while the low beam was still on. It stands for "lights on and
+dark outside": it also goes to day at once when the car's light status says lights off, and back to night with the lights
+on in the dark. The car sends it only when it changes, so after a start nbt_knob asks for it (Get, up to three times, only
+with the choice below; whether the car answers is not known yet). nbt_knob writes it to
+`/fs/ram3/nbt-aa-daynight-car`; Display > Suggested Appearance > Automatic (Light Sensor) follows it (`night_mode.h`),
+and the headlights and the parking lights while the file is not there. The phone gets it through the plugin's copy,
+`/fs/ram3/nbt-aa-night-car`, where day counts after 2 s with the ignition on: the signal goes to day with the lights when
+the ignition goes off.
+
+**To confirm:** whether the car answers the Get (`asked the car` in the log, then `the car says` without a change of the
+light), whether other cars and clusters send it, and that the phone follows it.
+
+**In the car**, with Automatic (Light Sensor) chosen, once by day and once after dark (or in a long tunnel):
+```
+%CAR% "cat /fs/ram3/nbt-aa-daynight-car /fs/ram3/nbt-aa-night-car; grep DayNight /fs/ram3/nbt-aa-native/knob.log"
+```
+
+**Send back:** the output, the car and its cluster, and whether the phone's picture changed together with the cluster.
 
 ## media-key-url
 

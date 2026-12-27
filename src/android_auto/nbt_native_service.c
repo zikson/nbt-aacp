@@ -1787,18 +1787,22 @@ int main(int argc, char** argv)
             logt("iDrive ready (%s + %ld s): phones from now on\n", seen ? "HMIReady" : "no HMIReady by 60 s", grace);
         }
     }
-    /* iDrive is ready (user 2026-12-11, the stability notice): from now on nbt_decoder may set up its car stream
-     * without a phone (hmi.ready, in this RAM folder for the rest of the boot). While a new version is being checked
-     * (/fs/ram3/nbt-aa-notice, written by the plugin for its first 2 minutes) nbt_decoder starts now instead of with
-     * the first phone: its boot picture sets up the stream, so the notice shows over iDrive too (nbt_decoder.c, "the
-     * stability notice"). Otherwise (a proven version) nothing here: it starts with the first session, as before. */
-    if (dmode && !stopping && access("/fs/ram3/nbt-aa-notice", F_OK) == 0) {
+    /* iDrive is ready (user 2026-12-11, the stability notice; also enables the connecting splash screen's boot picture):
+     * from now on nbt_decoder may set up its car stream without a phone (hmi.ready, in this RAM folder for the rest of
+     * the boot). While a new version is being checked (/fs/ram3/nbt-aa-notice, written by the plugin for its first
+     * 2 minutes) nbt_decoder starts now instead of with the first phone. Neither the check nor the connecting screen
+     * (decoder.splash, off by default): nothing here, the stream comes with the first phone picture. */
+    const int checking = access("/fs/ram3/nbt-aa-notice", F_OK) == 0;
+    if (dmode && !stopping && (checking || (access(PKG_DIR "decoder.splash", F_OK) == 0 &&
+                                            access(PKG_DIR "decoder.nosplash", F_OK) != 0))) {
         const int fd = open("hmi.ready", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0)
             close(fd);
-        printf("[native] a new version is being checked: nbt_decoder now, for the notice over iDrive\n");
-        if (!decoder_ready(&ndec, ndargv, 0))
-            printf("[native] nbt_decoder not ready after its start: again with the first session\n");
+        if (checking) {
+            printf("[native] a new version is being checked: nbt_decoder now, for the notice over iDrive\n");
+            if (!decoder_ready(&ndec, ndargv, 0))
+                printf("[native] nbt_decoder not ready after its start: again with the first session\n");
+        }
     }
 
     /* ---- one Android Auto session per loop pass ---- */
