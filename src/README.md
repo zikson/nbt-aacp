@@ -68,7 +68,13 @@ The protocol itself (version exchange, TLS, service discovery, channels) is **NB
 - [patches/nbt-aad-aa_session-video-acks.patch](../patches/) acknowledges video frames once the decoder took them (flow control).
 - [patches/nbt-aad-zz-sensor-gps.patch](../patches/), only with `NBT_CAR_GPS=1` (Features "Use the car's GPS in CarPlay /
   Android Auto"): the sensor channel declares LOCATION, NIGHT_MODE and DRIVING_STATUS, and `postLocation` sends the
-  car's position (Rainer Tok's).
+  car's position (Rainer Tok's), or parked a drive played back (nbt_carplay's `cp_replay.c`, the web page's Route tab).
+- Taken over from later NBT-AAD versions (the commits are named in each patch): [nbt-aad-zz-sensor-vehicle.patch](../patches/)
+  sends the car's speed, gear and parking brake (`android_auto/aa_car.h`, `android_auto/knob/wheel_speed.hpp`),
+  [nbt-aad-zz-session-bluetooth.patch](../patches/) answers the phone's Bluetooth pairing request (calls),
+  [nbt-aad-zz-session-fragments.patch](../patches/) handles messages in several frames, and
+  [nbt-aad-zz-session-rx-deadline.patch](../patches/) times the phone's silence from its last byte. Host test of the
+  patched core: `android_auto/test_session_car_host.cpp`.
 
 `scripts/build_all.py` applies all of this automatically and builds every program (see DEVELOPMENT.md).
 - `scripts/mbedtls_legacy_time.py` patches Mbed TLS to accept the old UTCTime format of some phone certificates.

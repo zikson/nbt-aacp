@@ -22,9 +22,9 @@ All of them name fixed files or folders in our places, except the four that work
 | boot.sh | flag and mode files in the runtime folder and the package folder (`a2i-shim.trying`); `logs.prev`, then `logs` renamed to `logs.prev`; `/fs/ram3/nbt-aa-logging`; its copies of `nbt_wifi`, `nbt_iapgate` and `wifi.sock` in the runtime folder |
 | restart.sh | the picture mode files in the package folder (after `cd` into it, the script stops if that fails); **snapshots beyond the newest 5 (from the glob `snapshots/restart-*.txt`)**; `service.lock` |
 | native_service | its runtime files and FIFOs (relative names, its folder is `/fs/ram3/nbt-aa-native`), `/fs/ram3/nbt-aa-*` state files; **logs over their limit (`log_limit`: once half of `/fs/ram3` is used, 6 MB in its folder and 2 MB for `/fs/ram3/nbt-*.log`; 10 MB in the persistent `logs`): the biggest is shortened; only files with `.log` in the name** |
-| plugin (in HmiMain3D) | settings files (fixed names) on a tick or "Reset values", and nbt_wifi's `wifi.ap` when wireless or the head unit's own Wi-Fi is switched off; the slot file and a slot's mark; `/fs/ram3/nbt-aa-*` request and state files |
+| plugin (in HmiMain3D) | settings files (fixed names) on a tick or "Reset values", `climate-log.trying` in the package folder (written before the climate's car data is asked for, removed 20 s later, at an orderly end or when "Log the car's climate messages" is unticked), and nbt_wifi's `wifi.ap` when wireless or the head unit's own Wi-Fi is switched off; the slot file and a slot's mark; `/fs/ram3/nbt-aa-*` request and state files; writes `logs/climate-cds.log` in the package folder (only with `climate-log`, 256 KB at most) |
 | nbt_wifi (local wireless mode) | its socket `/fs/ram3/nbt-aa-native/wifi.sock` (a stale one at its start); writes `wifi.psk` (a made passphrase) and `wifi.ap` (its network, when it changed) in the package folder through `.tmp` + rename |
-| nbt_knob, nbt_decoder, nbt_carplay, oneplus_native, decode_runner, nbt_reset | `/fs/ram3/nbt-*` files by name; nbt_knob also `panel-at-start`, `decoder.panelsize`, `decoder.panelpage2`, `decoder.altoverlay` in the package folder (the cluster's overlay menu); nbt_reset the running slot's mark |
+| nbt_knob, nbt_decoder, nbt_carplay, oneplus_native, decode_runner, nbt_reset | `/fs/ram3/nbt-*` files by name; nbt_knob also `panel-at-start`, `decoder.panelsize`, `decoder.panelpage2`, `decoder.altoverlay` in the package folder (the cluster's overlay menu), and with `climate-log` writes `logs/climate.log` there (256 KB at most) and `/fs/ram3/nbt-aa-climate` (through `.new` + rename, removed when the option goes off and at its start); at a press of "Diagnostic read test" it removes `/fs/ram3/nbt-aa-diagread-press` and writes `/fs/ram3/nbt-aa-diagread` (`.new` + rename; both removed at its start) and `logs/diag-read.log` in the package folder (64 KB at most); nbt_reset the running slot's mark |
 | accessory_window `--selftest` | its own fixture folder in `/tmp` (only that test mode) |
 
 The installer itself refuses, before sending, any command that changes files outside our places, has `.` or `..`
@@ -58,6 +58,11 @@ from any process other than nbt_carplay with EACCES (BMW's iPod driver, `io-fs-m
 over Bluetooth; car 2026-12-15); processes whose name cannot be read are let through. It runs only while the USB Wi-Fi stick is the mode;
 stopped (or killed), `/dev/IAP1` is BMW's alone again.
 
+**nbt_wifi**, only with "Wi-Fi: idle phone gives way (test)" ticked (`wifi.handover`, off by default), **disconnects a phone from
+our own access point** (a deauthentication): one that had no session for 45 s, when another one was refused and asks again;
+it is refused for 30 s then. A phone with a running session is never put off, and other networks are not touched. Without the
+tick a connected phone keeps the place until it leaves or is silent.
+
 ## Outside our places
 
 | Who | What |
@@ -65,4 +70,26 @@ stopped (or killed), `/dev/IAP1` is BMW's alone again.
 | boot.sh (Maintain Bluetooth on only) | `ln -sP` of our shim as `/opt/speech/lib/liba2i_client.so`: a process manager link, in memory until the next restart; the file on flash is not touched |
 | aa_loader (in HmiMain3D) | the link `/fs/ram3/nbt-aa-slot` to the running slot (process manager, memory) |
 | nbt_reset (Reboot) | UDS 11 01 (reset) to the head unit's own diagnostic server |
+| nbt_knob (only with Suggested Appearance "Automatic (Light Sensor)" chosen) | up to three MOST requests after its start, 10 s apart, until the car's value is known: Get of the day / night function (C31) of the Vehicle function block (05/00), at the address the MOST server's registry gives. A read: no registration, nothing set. With any other choice none is sent |
+| nbt_knob (only with "AA phone as car telephone (test)" ticked, `aa-call-link`, and "Car Bluetooth for AA calls" not unticked) | requests over MOST to the car's own units, in a wireless Android Auto session from 10 s on: two Gets of the telephone's connection status (50/01 and 50/02, 700), and if no phone is the car's telephone, BTDConnectAs (54/00, C11, profile 1) for the session's own phone: at most five, 15 s apart, the status asked again before each. It changes which phone is the car's telephone. Not during a call or another Bluetooth request, not for a phone whose telephone is unticked in iDrive or that iDrive just disconnected. Without the tick (the default) none is sent |
+| nbt_knob ("Diagnostic read test", only at a press) | one identification read to the engine control unit over MOST, see [Diagnostic requests](#diagnostic-requests) |
 | nbt_hwvideo (old hardware video path) | commands to the display manager device (`/dev/DisplayManager:0`), no file |
+
+## Diagnostic requests
+
+"Diagnostic read test (engine unit)" (Developer Options > Cluster and car tests) is the first code here that sends a diagnostic
+request on the car's bus to another control unit. **Its format is not confirmed on a car yet** (it was read in another project,
+see [WORKFLOW.md](WORKFLOW.md#diagnostic-read-test)).
+
+- What it sends, whole: one MOST message, FBlock 06 instance F0 function 050 operation 0, to the device the MOST registry lists
+  for 06F0, data `63 F0 31 01 0F 0B 12 00 03 22 F1 50`: the gateway's routine 0F0B is started to pass the UDS request `22 F1 50`
+  (read the identification record) on to the engine control unit, address 12. To the gateway it is a "start routine" (31 01);
+  to the engine unit it is a read.
+- What it never sends: a clear, a write, a session change, another service, another unit, a second try. The twelve bytes are
+  one constant (`kRequest`, `src/android_auto/knob/diag_read.hpp`); the request file carries only the time of the press, no
+  setting or environment variable is read, and `test_diag_read_host.cpp` compares the message byte by byte.
+- When: once per press of the button, never at a start and never by itself. The plugin lets a press through only while the car's
+  speed is known and 0 and 10 s after the last one; nbt_knob again refuses a second one within 10 s, one older than 3 s, and
+  one left from before its start. A program that writes `/fs/ram3/nbt-aa-diagread-press` itself goes around the plugin's speed
+  check, not around the rest.
+- For the answer nothing is registered: no route, no device control, no notification.

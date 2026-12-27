@@ -711,6 +711,33 @@ static void testMenu() {
     check("the speed limit: an older choice is on", menu::json('a').find("\"4404\":1") != string::npos);
     menu::act(1131, 0, false, 'a');
     check("the speed limit greyed while the directions are off", menu::json('a').find(",4403") != string::npos);
+    check("connecting screen: off, its file on a tick", menu::json('a').find("\"4493\":0") != string::npos && !Has::f(pkg + "/decoder.splash") &&
+                             menu::act(4493, 1, false, 'a') == menu::kDone && Has::f(pkg + "/decoder.splash") && menu::json('a').find("\"4493\":1") != string::npos &&
+                             menu::act(4493, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/decoder.splash"));
+    check("Wi-Fi hand-over: off, its file on a tick", menu::json('a').find("\"4496\":0") != string::npos && !Has::f(pkg + "/wifi.handover") &&
+                             menu::act(4496, 1, false, 'a') == menu::kDone && Has::f(pkg + "/wifi.handover") && menu::json('a').find("\"4496\":1") != string::npos &&
+                             menu::act(4496, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/wifi.handover"));
+    check("CarPlay's play queue: off, its file on a tick", menu::json('a').find("\"4499\":0") != string::npos && !Has::f(pkg + "/song-list") &&
+                             menu::act(4499, 1, false, 'a') == menu::kDone && Has::f(pkg + "/song-list") && menu::json('a').find("\"4499\":1") != string::npos &&
+                             menu::act(4499, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/song-list"));
+    check("speed and gear to Android Auto: on, its file when unticked", menu::json('a').find("\"4502\":1") != string::npos && !Has::f(pkg + "/aa-car-sensors-off") &&
+                             menu::act(4502, 0, false, 'a') == menu::kDone && Has::f(pkg + "/aa-car-sensors-off") && menu::json('a').find("\"4502\":0") != string::npos &&
+                             menu::act(4502, 1, false, 'a') == menu::kDone && !Has::f(pkg + "/aa-car-sensors-off"));
+    check("Bluetooth for Android Auto calls: on, its file when unticked", menu::json('a').find("\"4505\":1") != string::npos && !Has::f(pkg + "/aa-calls-off") &&
+                             menu::act(4505, 0, false, 'a') == menu::kDone && Has::f(pkg + "/aa-calls-off") && menu::json('a').find("\"4505\":0") != string::npos &&
+                             menu::act(4505, 1, false, 'a') == menu::kDone && !Has::f(pkg + "/aa-calls-off"));
+    check("the phone as the car telephone: off, its file on a tick", menu::json('a').find("\"4508\":0") != string::npos && !Has::f(pkg + "/aa-call-link") &&
+                             menu::act(4508, 1, false, 'a') == menu::kDone && Has::f(pkg + "/aa-call-link") && menu::json('a').find("\"4508\":1") != string::npos &&
+                             menu::act(4508, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/aa-call-link"));
+    check("plain letters in the cluster: not greyed then (the lists), its file", menu::json('a').find(",4413") == string::npos && menu::json('a').find("\"4414\":0") != string::npos &&
+                             menu::act(4414, 1, false, 'a') == menu::kDone && Has::f(pkg + "/cluster-plain-letters") && menu::json('a').find("\"4414\":1") != string::npos &&
+                             menu::act(4414, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/cluster-plain-letters"));
+    // "Cluster and car tests" (page 79): the box and its file; the test's button is iDrive's only, the page here greys it
+    check("the day / night log: off, its file, never greyed", menu::json('a').find("\"4485\":0") != string::npos && menu::json('a').find(",4484") == string::npos &&
+                             menu::act(4485, 1, false, 'a') == menu::kDone && Has::f(pkg + "/daynight-log") && menu::json('a').find("\"4485\":1") != string::npos &&
+                             menu::act(4485, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/daynight-log"));
+    check("the cluster character test: not from here", menu::act(4483, 1, false, 'a') == menu::kUnknown && menu::json('a').find("\"4483\"") == string::npos && !Has::f(ram + "/nbt-cluster-demo"));
+    menu::act(4485, 1, false, 'a');   // for "reset leaves no file" below
     check("a selection page: its options, each with what it does", j.find("\"4127\":{\"action\":4129,\"one\":1,\"rows\":[[1,\"Automatic\",\"Maintains connection only for Android Auto\"],"
                                                                           "[0,\"Always\",\"Maintains connection for CarPlay and Android Auto\"]]}") != string::npos);
     check("the playback methods", j.find("\"4067\":{\"action\":4069,\"one\":1,\"rows\":[[1,\"Automatic\",\"Override Online Entertainment (F3)\"],[0,\"Legacy\",\"Override Rear-seat Entertainment (F6)\"]]}") != string::npos);

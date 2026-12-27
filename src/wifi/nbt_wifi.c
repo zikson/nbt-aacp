@@ -67,6 +67,14 @@ const struct wusb_id WUSB_IDS[] = {
 #define FIRMWARE_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-firmware/"
 #define WIFI_NO_AMPDU_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-no-ampdu"
 #define WIFI_NO_HWCRYPTO_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-no-hwcrypto"
+/* there: the access point's one place goes to a phone that keeps asking when the one that has it is not in use (wifi_ap.h,
+ * AP_HANDOVER_*). Read when the access point starts and with each statistics line */
+#define WIFI_HANDOVER_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi.handover"
+
+static int handover_on(void)
+{
+    return access(WIFI_HANDOVER_FILE, F_OK) == 0;
+}
 
 static int flag_off(const char* env_name, const char* path)
 {
@@ -829,6 +837,9 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
         if (!flag_off("NBT_WIFI_NO_AMPDU", WIFI_NO_AMPDU_FILE))
             cfg.ampdu_rx = 1;
     }
+    cfg.handover = handover_on();
+    if (cfg.handover)
+        say("wifi: an unused phone gives its place to one that keeps asking (wifi.handover)");
     memset(&io, 0, sizeof(io));
     io.send = ap_send;
     io.to_stack = ap_to_stack;
@@ -902,7 +913,11 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
         if (t >= next_stats) {
             char air[160] = "";
             unsigned most, dropped;
+            const int handover = handover_on();
             next_stats = t + 30000;
+            pthread_mutex_lock(&g_ap_m);
+            g_ap.cfg.handover = handover;
+            pthread_mutex_unlock(&g_ap_m);
             pthread_mutex_lock(&g_link_m);
             most = g_lq_most;
             dropped = g_lq_dropped;

@@ -16,21 +16,50 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
   `cluster-f15-hud-off` and `guidance-active-off` switch the new part off (logisk, #304): car (F10 and X3 F25 with
   the 6WA-full, F32 with the 6WA-extended, no files set).
 - **6WA-full: the speed limit and the alert moved left of the arrow.** A right turn went through them (logisk, #304): host.
+- **Android Auto: no big turn arrow for a moment when the next turn is still far.** The phone sends a turn and its distance
+  one after the other, and the new turn was drawn with the old one's last metres. It now waits for its own distance, 1.5 s
+  at most: car (F36, 6WA-extended with a head-up display).
 - **Trip data, recent calls and favourites also show in cars whose cluster sits at MOST address 0102** instead of 0101 (found
   by T3GGS, discussion 287): host. T3GGS put 0102 in by hand and has both lists: car (X3 F25).
 - **Wireless CarPlay: the arrow no longer goes away 60 s after the start,** for up to 5 s, and iDrive's recent calls,
   favourites and song are no longer wiped with it (found in tofandao-stack's log, #304): host.
+- **Next / previous in the cluster's and HUD's track list no longer shows the old song's title.** The list keeps "..." until the
+  phone names the new song (5 s at most, 1.5 s for previous, which often starts the same song again). The cluster also gets each
+  new title while no list is open, so the list opens with the song playing, not the one before: car (F36, 6WA and HUD, Android
+  Auto), CarPlay not tried.
 - **Roller on the steering wheel while a CarPlay call rings, Bluetooth off:** Accept / Reject stays. iDrive's music list came
   up over it and stayed (found by bartekbilin, discussion 40): host.
 - **Reject in the cluster declines a CarPlay call.** It did nothing: our message to the iPhone had its two parameters the wrong
   way round (bartekbilin's log and logisk's hint, discussion 40): host.
+- **Roller on the steering wheel with the radio on: a long push no longer opens our overlay menu.** iDrive gets the roller too,
+  so every turn in the menu changed the station. Choose the overlay in Settings then (found by harryberlin, discussion 319):
+  car (F11, 6WB, Android Auto, a first test).
 - **A 6WB retrofitted into a car still coded for a 6WA gets its arrows by itself.** iDrive's own navigation goes by the coding
   (`KOMBI_AUFLOESUNG` in HU_NBT 3000) and never asks the cluster; ours follows it now, no `cluster-6wa` file needed (znaximus and
   5yjd48s9v2-commits, discussion 156): host. Also when the cluster answers for a head-up display without having one, as in
   5yjd48s9v2-commits' F11 and Ayhan5818's car (discussion 301): host. The full 6WB layout needs that value active and the
   cluster's own `NAVI_NBT_ENABLE` (KOMBI 3000) on "NBT display" (Ayhan5818 and ghreyy59, discussion 301): car (Ayhan5818's).
+- **Arrival time and distance to the destination in the cluster's on-board computer, with either phone,** with the cluster's
+  arrival mark beside the fuel gauge, as BMW's navigation sends them (NavStd D10). Navigation > "Arrival time and distance in
+  the cluster", off by default; the time is the cluster's own clock plus the phone's seconds, cut to the minute (zikson,
+  discussion 142): car (F10 with a retrofitted 6WB, on 2026.12.24.150's code). Sent to the cluster where it was found on the
+  bus, as the arrows are: host. With CarPlay while Apple Maps, Google Maps or another app with the iPhone's own route
+  guidance guides (the iPhone's two values as read by fskop123-lab's test/6wa-hud-eta-song): host; not Waze on an iPhone,
+  which gives the car neither. Not tried: imperial units, a cluster set to the 12-hour clock, a 6WA.
 - **One name for each cluster, everywhere: basic, 6WA-extended, 6WA-full and 6WB.** The README shows a photo of each, so you can
   see which one you have.
+- Cluster and HUD: a street with "ć" showed "c?" in its place on a 6WB (car, 2026-12-25, Google Maps on Android Auto):
+  the phone sends the letter and its accent as two characters. They now go as the one letter they make (car,
+  2026-12-26, the same F10: the street shows its "ć"), in the cluster's lists (song titles, names) too: host, not
+  tried in the car.
+- Navigation > "Plain letters in the cluster" (off by default), for a cluster that shows "?" for letters such as č š ž đ:
+  streets and the cluster's lists go with c s z dj instead. Letters the cluster has (é ü ö ß) and other scripts stay:
+  host, not tried in the car. No cluster is known that needs it: the F10 it was made for draws these letters (character
+  test, 2026-12-26); its "?" was the bare accent of the entry above.
+- Cluster: a character test in the running nbt_cluster (`mode=chartest` in `/fs/ram3/nbt-cluster-demo`): twelve texts in
+  Latin-1, UTF-16, UTF-8 and the RDS table one after the other in the street field, to see which letters a cluster draws;
+  the cluster's answers are in its log. Without that file nothing changes: host; car on one F10 (6WB, 2026-12-26): the
+  Latin-1 and UTF-16 lines were drawn as sent (Serbian, Central European, Cyrillic, Greek), the UTF-8 and RDS ones as "?".
 
 ### Early NBT software (2012, early 2013)
 
@@ -61,6 +90,30 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 
 ### Phone and Wi-Fi
 
+- **Android Auto gets the car's speed, gear and parking brake.** The phone always asked for them and got nothing. The speed is
+  the wheels' from the MOST bus, else iDrive's own; the gear is iDrive's (a manual gearbox gives none). Whether an NBT says the
+  wheels' speed and the parking brake on the bus is still to be seen; the log tells. `aa-car-sensors-off` in the package
+  folder switches all three off (from NBT-AAD, Tom Pryor): host.
+- **Calls with Android Auto: the phone is told the car's Bluetooth address,** so it connects its hands-free link and the call
+  plays in the car, not on the phone. The phone has to be paired with the car. `aa-calls-off` switches it off (from
+  NBT-AAD): host.
+- **Android Auto over Wi-Fi: the phone is also connected as the car's telephone.** After a restart of the NBT a Galaxy S24
+  sometimes connected for its audio only, and a call then played on the phone. 10 s into the session the car is asked
+  whether a phone is its telephone; if none is, the session's own phone is connected, five tries 15 s apart. Not during a
+  call or another Bluetooth request, and a phone that is the telephone already stays. In this version only with Developer
+  Options > "AA phone as car telephone (test)" ticked (`aa-call-link`, off by default); `aa-calls-off` switches it off
+  too: host, not tried in a car.
+- **A second phone no longer keeps the first one off the car's Wi-Fi (option, off by default).** The access point takes one
+  phone. One that knows the network, such as an iPhone used for CarPlay once, joins by itself and stayed, so the phone that
+  was asked for was refused every time. With Developer Options > "Wi-Fi: idle phone gives way (test)" ticked, a phone that
+  had no session for 45 s makes room for the one that keeps asking: host, not tried in a car.
+- Developer Options has three test switches, all off: "Wi-Fi: idle phone gives way", "CarPlay queue in the cluster" and
+  "AA phone as car telephone". The car's speed and gear and its Bluetooth address for Android Auto have a tick there too, on by
+  default: host, not tried in a car.
+- **Android Auto over Wi-Fi with "Use the car's GPS": a phone that is gone is noticed** after 15 s. The position sent every
+  second started the wait again each time, so its last picture stayed (from NBT-AAD, Tom Pryor): host.
+- Android Auto: leftovers of an unfinished message no longer get into the next one, and messages over 16 KB go out in parts
+  (from NBT-AAD, Pawel Stryjewski): host.
 - **The picture no longer freezes for good when the phone drops off the cable and comes back.** In a car without a Wi-Fi stick
   and with a phone ticked for wireless, the car's own Wi-Fi module is started 10 s after the cable phone is gone. When the
   phone came back within the 7 s that takes, we killed BMW's tool halfway, and the head unit's network program crashed
@@ -82,11 +135,30 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 - **Android Auto with the car's GPS: the map points the right way.** The heading was up to 105 degrees off. It is read as
   CarPlay reads it now and checked against the way driven; the `AA_GPS` log line says how the car counts, never a heading
   (zikson, #291): car (F10, NBT_O16255A, by eye, before the last clean-up of the code), reversing not driven.
+- **Route simulation plays to an Android phone too.** The web page's Route tab (and `scripts/fake_drive.py`) sends its
+  drive to Android Auto, so Google Maps' guidance and the cluster can be tried parked: with "Offer CarPlay / Android Auto
+  data from vehicle's GPS" ticked only, never while the car moves. The page says "the phone" where it said "the iPhone"
+  ([docs/REMOTE.md](docs/REMOTE.md)): car (F11, 6WA, Pixel 9 Pro XL, 2026-12-26: Google Maps guided along a route simulated
+  from the page, the cluster showed it as on a drive), host. CarPlay's player moved to `cp_replay.c` unchanged and both
+  sessions call it: host for the iPhone, no iPhone here. Driving off removes the drive now, and so does sending
+  one while the car moves, for both phones: it started when the phone reconnected later while the car stood (valinet): host.
 - **Night mode stays dark when the ignition goes off.** The phone's picture turned white, as the car switches its lights off
   then. Lights off while driving counts after 2 s (found by KrIsKa7a, JayJay3071/nbt-android-auto #262): host.
 - **CarPlay's picture is decrypted and converted where it arrived,** without two more copies of every frame: less memory and
   less to do per picture (Westuuu, #215): car (F10, wireless, 10,595 pictures without a fault).
 - **The volume popup leaves no hole in the trip box or the FPS counter** when it moves or goes away (willytheazn, #185): host.
+- Android Auto with the car's GPS: a standing car keeps its position on the phone past 30 s, with speed 0 (the car's GPS
+  gives no new line then), and a car that stopped is no longer sent at the speed of its last line: host; car on one F10
+  (original NBT, 6WB) on an older test/next (the position stayed while standing), not tried on this version.
+- Display > Suggested Appearance has another choice, Automatic (Light Sensor): dark and light follow the car's own day /
+  night signal, the one the instrument cluster follows, not the headlights, so driving with the lights on by day stays
+  light. Automatic is still the default and goes by the headlights, and so does the new choice on a car that does not send
+  the signal. The car sends it only when it changes, so nbt_knob asks for it after a start (up to three times, only with
+  this choice; whether the car answers is not known yet); until it comes the headlights and the
+  parking lights decide. The choice applies at once, and the phone stays dark when the ignition goes off at night, as with
+  Automatic: host, not tried in the car.
+  The signal and that it changes together with the cluster: car (one F10 with a 6WB cluster, 2026-12-26); the choice
+  itself: host, not driven yet.
 
 ### Australian and Hong Kong cars
 
@@ -115,6 +187,21 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 - **Android Auto's log is about two thirds smaller:** pings, navigation and voice frames are logged now and then, not every
   one, so the start of a session stays in it longer (willytheazn, #183): host.
 - **Save logs:** `overview.txt` lists the CPU time of every thread.
+- Controller: with the file `daynight-log` in the package folder nbt_knob logs the car's day / night, dimmer and light
+  messages on the MOST bus (05/00 C31, 222, 720) to `logs/daynight.log`, listening only; without it nothing changes: host;
+  car on one F10 (2026-12-26): all three arrive, and C31 changed with the cluster's day / night look (dark outside and the lights on).
+- Developer Options > Cluster and car tests > "Log the car's climate messages" (`climate-log`, off by default): nbt_knob logs
+  what the climate function block (71) says on the MOST bus to `logs/climate.log`, and the plugin the values of eleven car
+  data names of the climate to `logs/climate-cds.log`; grey lines under the option say how many came. Listening only,
+  nothing is sent by this project's code; what the bytes mean is not known and not shown. Names and ids come from reading
+  the car's programs, not yet seen on a car: host, not tried in the car.
+- The same option also shows the climate's current values in three grey lines (A/C, set temperatures, inside and outside,
+  seat heat), as numbers as the car gives them; what a number means is not known yet: host, not tried in the car.
+- Developer Options > Cluster and car tests > "Diagnostic read test (engine unit)": each press sends one fixed identification
+  read (UDS `22 F1 50`) to the engine control unit through the MOST diagnostic tunnel and shows what came back; the bytes go to
+  `logs/diag-read.log`. Only with the car's speed known and 0, one press in 10 s, never by itself, no retry. The first request
+  of this project to another control unit's diagnostics; its format comes from another project and is not confirmed on a car:
+  host, not tried in the car.
 
 ## 2026.12.25.154
 

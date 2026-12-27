@@ -27,7 +27,12 @@
 #include "pdc_state.hpp"
 #include "call_cover.hpp"
 #include "vehicle_feed.hpp"
+#include "night_lights.hpp"
 #include "dr_page.hpp"
+#include "chartest_page.hpp"
+#include "daynight_page.hpp"
+#include "climate_page.hpp"
+#include "diag_page.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
 #include "lum_probe.hpp"
@@ -202,7 +207,9 @@ unsigned holdText(unsigned text) {
 //       the car's paired phones, a tick each = wireless allowed; Manage Bluetooth devices opens iDrive's own Bluetooth
 //       page), Bring session to front (46, open-on-connect), Keep phone connected (72,
 //       maintain-bt-on, from the next boot)
-//     Display (66): Layout (69), Driver side (48), Suggested Appearance (49), Overlay (74: what
+//     Display (66): Layout (69), Driver side (48), Suggested Appearance (49, color-scheme; Automatic (Parking Light):
+//       dark also with the parking lights, CDS controls.lights, see onHeadlights; Automatic (Light
+//       Sensor) the same until the car's day / night signal is known), Overlay (74: what
 //       nbt_decoder's box shows, 78, its side, the frame rate)
 //     Sound (67): Listen to CarPlay / Android Auto (828 / 791, its text by the phone: ticked while the main source is
 //       ours, nbt_knob's nbt-aa-source vs nbt-aa-auxsource; a push asks nbt_knob, nbt-aa-listen, for that source and
@@ -214,9 +221,12 @@ unsigned holdText(unsigned text) {
 //       MEDIA, TEL, NAV, the controller's long press: nbt_knob; see redirectJump), BMW app should (76,
 //       bmw-app)
 //     Navigation (58): Show directions in cluster / HUD (no cluster-nav-off), Show speed limit (decoder.speedlimit),
+//       Arrival time and distance in the cluster (cluster-arrival: the Android Auto session adds the destination's metres
+//       to nav.state beside its seconds and nbt_cluster sends them with the cluster's clock to its on-board computer),
+//       Plain letters in the cluster (cluster-plain-letters: nbt_cluster's streets and nbt_knob's lists, "č" as "c"),
 //       the car's GPS (car-gps-on, see CdsSubscribe; after a reboot), Dead reckoning (61, see kDrState)
-//     System (42): Developer Options (77: Logging, 56; the web server, web-server: web-server.sh of the slot starts
-//       nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
+//     System (42): Developer Options (77: Logging, 56; Cluster and car tests, 79, see kTestsButton; the web server,
+//       web-server: web-server.sh of the slot starts nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
 //       kDpi; rounded corners; Favourites first), Reset (44: every setting to its default, no device used),
 //       Reboot (33 / 34), About (52: the slots, Reboot and use slot B / A, 53)
 //   A row with a value is a list of one row, drawn as two plain columns (no rule of ours); its push opens
@@ -269,9 +279,10 @@ const unsigned kSettingsState=40, kSystemState=42, kResetState=44;
 const unsigned kPageBit=1024;
 const struct { unsigned state; const char* name; } kPages[]={{65,"connections focus"},{66,"display focus"},{67,"sound focus"},
     {68,"interaction focus"},{58,"navigation focus"},{77,"developer options focus"},{74,"overlay focus"},{70,"usb devices focus"},
-    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"}};
+    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"},
+    {79,"cluster and car tests focus"}};
 const int kPageCount=sizeof(kPages)/sizeof(kPages[0]);
-const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6;
+const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6, kTestsPageBit=kPageBit<<12;
 // The ticks of the lists: iDrive's own checkbox pictures (PreinstImageID), and the check mark of a selection page's
 // chosen option with its empty picture. rulesLink() reads them from the car's widget file by the widgets' names
 // (rulespatch::tickPictures: checkablebutton2d, selectionlist2d); no number of ours (owner 2026-12-23). 0: none.
@@ -313,6 +324,19 @@ const char* const kDrReset="/fs/ram3/nbt-aa-dr-reset";
 const char* const kDrKept="carplay/wheel-scale";           // in the package
 const char* const kDrLive="/fs/ram3/nbt-aa-location-status";   // nbt_carplay, every 10 s while it runs
 enum { kTxtUseSlotA=150, kTxtUseSlotB=151, kTxtAskSlotA=152, kTxtAskSlotB=153 };   // make_aa_entry_resources.py
+// Developer Options > Cluster and car tests (page 79): "Start cluster character test" asks nbt_cluster for its numbered
+// lines (chartest_page.hpp: the web page's demo file, with another number at every press), the grey line under it says
+// how far they are. "Log the car's day / night messages" (daynight-log, nbt_knob, live) and under it, only while it is
+// ticked, the last of the car's day / night, dimmer and light messages (daynight_page.hpp). "Log the car's climate
+// messages" (climate-log) likewise: nbt_knob logs the climate function block, the plugin the car data names of the climate
+// (climatePoll), and the lines say how many came and the current values' numbers (climate_page.hpp). "Diagnostic read test"
+// asks nbt_knob for its one fixed identification read of the engine unit, only with the car standing (diag_page.hpp), the two
+// lines under it say what came of it. The files are read every 500 ms while the page has the focus.
+const unsigned kTestsButton=4483, kDiagButton=4491, kClimateLine=1+daynight::kLines, kDiagLine=kClimateLine+climate::kLines,
+               kTestsLines=kDiagLine+diagpage::kLines;
+const unsigned kTestsLine[kTestsLines]={5020,5021,5022,5023,5024,5025,5026,5029,5030,5027,5028},
+               kTestsModel[kTestsLines]={6080,6081,6082,6083,6084,6085,6086,6089,6090,6087,6088};
+diagpage::Last g_diagLast={diagpage::kNone,0,0};   // the button's last press
 char g_aboutSlot=0;     // the slot About's button offers: set at About's focus
 char g_pendingSlot=0;   // "Reboot and use slot B / A": set by page 53's focus, cleared by page 33's (plain Reboot)
 bool g_pendingUninstall=false;   // "Uninstall": set by page 45's focus, consumed by page 34's reboot focus
@@ -686,17 +710,117 @@ bool onKeyPosition(void*,const bmw::BasicString<unsigned short>& v){
 // lights with it, 0.1 s before or after its own keyPosition, and at night the phone turned white with the driver still in
 // the car (JayJay3071/nbt-android-auto#262, car 2026-12-18); at the next start they came on up to 1.2 s after it. nbt_cluster
 // reads the lights themselves: it draws everything again when they change.
-int g_lights=-1,g_night=-1;   // the car's last value, the phones'
-long long g_lightsMs=0;
-void nightPoll(){
+nightlights::Held g_byHead={-1,-1,0};   // the headlights
+int g_night=-1;                         // in the phones' file
+// Suggested Appearance "Automatic (Parking Light)" and "Automatic (Light Sensor)" (Display, color-scheme "auto-parking" /
+// "auto-sensor", schemeCountsParking; neither is the default): with one of them chosen CDS controls.lights' "parking" value
+// counts as the headlights, in nbt-aa-headlights (at once) and in the phones' nbt-aa-night (as above: "off" after 2 s with the
+// ignition on; night_lights.hpp). Light Sensor goes by the car's own day / night signal once it is known: nbt_knob hears it
+// (nbt-aa-daynight-car), the phones' copy with the same rule is nbt-aa-night-car, which the readers take (night_mode.h). A
+// forced Always Light / Always Dark stays as it is. controls.lights is followed with every choice, since a pick (choiceListAction,
+// Reset values) applies at once, either way; with any other choice its values are only kept: nothing logged or written. Both
+// handlers read the choice again with every value (another process). The parking lights' part
+// car-tested on one F10 (2026-12-19). The handlers and the menu share the values and the files under g_lightsMu: which
+// thread delivers the CDS values, and whether it is the menu's, is not known here, so they are held either way.
+nightlights::Held g_byPark={-1,-1,0},g_byCar={-1,-1,0};   // the parking lights with the headlights; the car's signal
+int g_nightCar=-1;                                        // in the phones' copy of it
+bool g_sensorOn=false;                                    // Light Sensor is chosen
+nightlights::Lights g_parkLights;
+pthread_mutex_t g_lightsMu=PTHREAD_MUTEX_INITIALIZER;
+void lightsFile(){
+    char b[200];const size_t n=nightlights::text(g_parkLights,b,sizeof(b));
+    if(!n)return;
+    int fd=open("/fs/ram3/nbt-aa-headlights",O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd>=0){write(fd,b,n);close(fd);}
+}
+// with g_lightsMu held
+void nightStep(){
     const long long now=now_ms();
-    if(g_lights==g_night||(g_night>0&&!g_lights&&(!g_keyRunning||now-g_lightsMs<2000||now-g_lastPowerChangeMs<2000)))return;
-    if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",g_lights);fclose(f);g_night=g_lights;}
+    nightlights::settle(g_byHead,g_keyRunning,g_lastPowerChangeMs,now);
+    nightlights::settle(g_byPark,g_keyRunning,g_lastPowerChangeMs,now);
+    nightlights::settle(g_byCar,g_keyRunning,g_lastPowerChangeMs,now);
+    const int night=g_parkLights.on&&g_byPark.now>=0?g_byPark.said:g_byHead.said;
+    if(night!=g_night)
+        if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",night);fclose(f);g_night=night;}
+    if(g_sensorOn&&g_byCar.said!=g_nightCar)
+        if(FILE* f=fopen("/fs/ram3/nbt-aa-night-car.new","w")){   // never seen empty: that is "not known"
+            fprintf(f,"%d\n",g_byCar.said?2:1);fclose(f);
+            if(rename("/fs/ram3/nbt-aa-night-car.new","/fs/ram3/nbt-aa-night-car")==0)g_nightCar=g_byCar.said;
+        }
+}
+// with g_lightsMu held: the choice now; true when the rule was switched (logged once)
+bool lightsRule(){
+    const Choice& c=kChoices[kSchemeChoice];
+    const int row=choiceGet(c);
+    const bool on=schemeCountsParking(row);
+    g_sensorOn=row==kSchemeSensor;
+    if(!nightlights::rule(g_parkLights,true,on))return false;
+    char line[128];
+    snprintf(line,sizeof(line),on?"color-scheme now %s: the parking lights count from now on"
+                                 :"color-scheme now %s: the parking lights no longer count, the headlights only",c.values[row]);
+    plog(line,0);
+    return true;
+}
+// the menu changed the choice (choiceListAction, Reset values), and once a second (picked on the web page): the files at once
+void lightsScheme(){
+    pthread_mutex_lock(&g_lightsMu);
+    if(lightsRule()&&nightlights::written(g_parkLights))lightsFile();
+    nightStep();
+    pthread_mutex_unlock(&g_lightsMu);
+}
+void nightPoll(){   // every 250 ms, the choice read once a second
+    static long long read=0;
+    char b[4]="";
+    if(FILE* f=fopen("/fs/ram3/nbt-aa-daynight-car","r")){if(!fgets(b,sizeof(b),f))b[0]=0;fclose(f);}
+    const int car=b[0]=='1'?0:b[0]=='2'?1:-1;
+    const long long now=now_ms();
+    pthread_mutex_lock(&g_lightsMu);
+    if(car>=0&&car!=g_byCar.now)nightlights::came(g_byCar,car,now);
+    nightStep();
+    pthread_mutex_unlock(&g_lightsMu);
+    if(now-read>=1000){read=now;lightsScheme();}
 }
 bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){
-    cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);
     char text[160];cdsText(v,text,sizeof(text));
-    if(strstr(text,"\"headlights\":")){g_lights=carNumber(text);g_lightsMs=now_ms();nightPoll();}
+    pthread_mutex_lock(&g_lightsMu);
+    lightsRule();
+    nightlights::headlights(g_parkLights,text);
+    if(strstr(text,"\"headlights\":"))nightlights::came(g_byHead,carNumber(text),now_ms());
+    nightlights::came(g_byPark,nightlights::folded(g_parkLights),now_ms());
+    if(!g_parkLights.on)cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);
+    else{
+        char line[200];snprintf(line,sizeof(line),"CDS %s = '%s'","controls.headlights",text);
+        plog(line,0);
+        lightsFile();   // one write: the readers never see the headlights' 0 while the parking lights say night
+    }
+    nightStep();
+    pthread_mutex_unlock(&g_lightsMu);
+    return true;
+}
+// controls.lights also changes with the high beam and the fog lights: logged and written only when "parking" changes and
+// the rule is on (written also with the rule switched since, as the menu does)
+bool onLights(void*,const bmw::BasicString<unsigned short>& v){
+    static bool unreadable=false;
+    char text[160],line[220];cdsText(v,text,sizeof(text));
+    pthread_mutex_lock(&g_lightsMu);
+    bool due=lightsRule()&&nightlights::written(g_parkLights);
+    if(nightlights::field(text,"parking")<0){
+        if(g_parkLights.on&&!unreadable){
+            unreadable=true;
+            snprintf(line,sizeof(line),"CDS controls.lights = '%s': no parking value in it, night by the headlights only",text);
+            plog(line,0);
+        }
+    }else if(nightlights::parking(g_parkLights,text)){
+        nightlights::came(g_byPark,nightlights::folded(g_parkLights),now_ms());
+        if(g_parkLights.on){
+            snprintf(line,sizeof(line),"CDS %s = '%s'","controls.lights",text);
+            plog(line,0);
+            due=true;
+        }
+    }
+    if(due)lightsFile();
+    nightStep();
+    pthread_mutex_unlock(&g_lightsMu);
     return true;
 }
 bool onHmiDisplay(void*,const bmw::BasicString<unsigned short>& v){
@@ -971,6 +1095,10 @@ public:
         bmw::BasicString<char> dm("driving.mode");
         bmw::CdsDelegate ddm={app,&onDriveMode};
         g_gpsOn=flagSet(kFlagCarGps);   // before the handlers: the first values may come at once
+        const int scheme=choiceGet(kChoices[kSchemeChoice]);
+        nightlights::clear(g_parkLights);
+        g_parkLights.on=schemeCountsParking(scheme);
+        g_sensorOn=scheme==kSchemeSensor;
         app->cdsAddPropertyChangedEventHandler(g,0,dg);
         app->cdsAddPropertyChangedEventHandler(p,0,dp);
         app->cdsAddPropertyChangedEventHandler(d,0,dd);
@@ -989,10 +1117,15 @@ public:
             bmw::CdsDelegate dt={app,kGpsFns[i]};
             app->cdsAddPropertyChangedEventHandler(t,0,dt);
         }
+        bmw::BasicString<char> li("controls.lights");
+        bmw::CdsDelegate dli={app,&onLights};
+        app->cdsAddPropertyChangedEventHandler(li,0,dli);   // with every choice: a pick applies at once (lightsScheme)
         registered=true;
         if(g_gpsOn)app->post(&g_gpsReport,30000);
         plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display, vehicle.VIN and the trip computer registered",0);
         if(g_gpsOn)plog("CDS handlers for the car's GPS registered (car-gps-on)",0);
+        if(schemeCountsParking(scheme))plog(scheme==kSchemeSensor?"CDS handler for controls.lights registered (color-scheme auto-sensor)"
+                                                    :"CDS handler for controls.lights registered (color-scheme auto-parking)",0);
     }
     void unsubscribe() {
         if(!app||!registered)return;
@@ -1011,9 +1144,111 @@ public:
             app->cdsRemovePropertyChangedEventHandler(t);
         }
         for(int i=0;g_gpsOn&&i<2;++i){bmw::BasicString<char> t(kGpsNames[i]);app->cdsRemovePropertyChangedEventHandler(t);}
+        bmw::BasicString<char> li("controls.lights");app->cdsRemovePropertyChangedEventHandler(li);
     }
 };
 CdsSubscribe g_cds;
+// "Log the car's climate messages" (Developer Options > Cluster and car tests, climate-log; off by default): the car data
+// names of the climate (climate_cds.hpp), each new value a line in the package's logs/climate-cds.log. Only asked for,
+// nothing is set; iDrive may read a value from the climate control for it (its own request). climatePoll looks at the box
+// once a second in TargetPoll, a posted runnable as CdsSubscribe is: the values come through the same queue, one after the
+// other, so a name can be added at any time, not only at the start, and the box works at once. The guard (kTrying) and why
+// the names stay asked for with the box unticked: climate_cds.hpp. g_climateMu for destroy(), which comes from elsewhere;
+// not held while the names are asked for.
+climate::Guard g_climateGuard;
+climate::Feed g_climate;
+bool g_climateOn=false;
+pthread_mutex_t g_climateMu=PTHREAD_MUTEX_INITIALIZER;
+template<int I> bool onClimate(void*,const bmw::BasicString<unsigned short>& v){
+    char text[climate::kText];cdsText(v,text,sizeof(text));
+    pthread_mutex_lock(&g_climateMu);
+    climate::take(g_climate,I,text,g_climateOn,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    return true;
+}
+bool (*const kClimateFns[climate::kNames])(void*,const bmw::BasicString<unsigned short>&)={&onClimate<0>,&onClimate<1>,
+    &onClimate<2>,&onClimate<3>,&onClimate<4>,&onClimate<5>,&onClimate<6>,&onClimate<7>,&onClimate<8>,&onClimate<9>,&onClimate<10>};
+// the guard's file, on the storage before anything is asked for
+bool climateMark(){
+    char path[128];pkgPath(climate::kTrying,path,sizeof(path));
+    const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return false;
+    const bool ok=write(fd,"1\n",2)==2&&fsync(fd)==0;
+    close(fd);
+    if(!ok)unlink(path);
+    else sync();   // its folder's entry too, as aa_loader.c's mark
+    return ok;
+}
+void climateUnmark(){char path[128];pkgPath(climate::kTrying,path,sizeof(path));unlink(path);}
+// with g_climateMu held: the lines kept since the last time (no logs folder yet: they wait)
+void climateWrite(){
+    if(!g_climate.n&&!g_climate.lost)return;
+    char path[128];pkgPath(climate::kCdsLog,path,sizeof(path));
+    const int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0644);
+    if(fd<0)return;
+    struct stat st;
+    if(fstat(fd,&st)==0&&climate::pack(g_climate,st.st_size)&&write(fd,g_climate.buf,g_climate.n)<0){}
+    g_climate.n=0;
+    close(fd);
+}
+// the box as it is now; app 0: it was just unticked, only that
+void climateStep(bmw::PluginApp* app){
+    const bool ticked=flagSet(kFlagClimateLog);
+    if(ticked&&!app)return;
+    char path[128];pkgPath(climate::kTrying,path,sizeof(path));
+    pthread_mutex_lock(&g_climateMu);
+    const climate::Act act=climate::step(g_climateGuard,ticked,g_climateGuard.state==climate::kStart&&access(path,F_OK)==0,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    if(act==climate::kRemoveFile||act==climate::kRemoveOld)climateUnmark();
+    if(act==climate::kSayBlocked)plog("climate log: the last try to get the car data did not finish, not tried again until the box is unticked and ticked",0);
+    const bool marked=act==climate::kSubscribe&&climateMark();
+    const int why=errno;
+    pthread_mutex_lock(&g_climateMu);
+    if(act==climate::kSubscribe&&!marked)g_climateGuard.state=climate::kNoFile;
+    const bool on=ticked&&climate::subscribed(g_climateGuard);
+    if(on&&!g_climateOn){   // before the names: the first values may come at once
+        const time_t s=time(0);
+        struct tm tmv;
+        char d[24]="";
+        if(localtime_r(&s,&tmv))strftime(d,sizeof(d),"%Y-%m-%d %H:%M:%S",&tmv);
+        climate::begin(g_climate,d,now_ms());
+    }
+    if(!on&&g_climateOn&&!climate::add(g_climate,"[climate] car data off\n"))++g_climate.lost;
+    g_climateOn=on;
+    climateWrite();
+    pthread_mutex_unlock(&g_climateMu);
+    if(act!=climate::kSubscribe)return;
+    if(!marked){plog("climate log: no guard file, the car data is not asked for; errno",why);return;}
+    plog("climate log: asking for the car data, names",(int)climate::kNames);
+    for(int i=0;i<climate::kNames;++i){
+        bmw::BasicString<char> t(climate::kName[i]);
+        bmw::CdsDelegate dt={app,kClimateFns[i]};
+        app->cdsAddPropertyChangedEventHandler(t,0,dt);
+    }
+    pthread_mutex_lock(&g_climateMu);
+    climate::asked(g_climateGuard,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    plog("climate log: CDS handlers registered",0);
+}
+void climatePoll(bmw::PluginApp* app){
+    static long long next=0;
+    const long long now=now_ms();
+    if(now<next||!g_cds.registered)return;   // after the others, at the start
+    next=now+1000;
+    climateStep(app);
+}
+// destroy(): an orderly end, so the guard's file goes too
+void climateStop(bmw::PluginApp* app){
+    pthread_mutex_lock(&g_climateMu);
+    const bool names=climate::subscribed(g_climateGuard), mark=g_climateGuard.state==climate::kTry;
+    climateWrite();
+    g_climateOn=false;
+    memset(&g_climateGuard,0,sizeof(g_climateGuard));
+    memset(&g_climate,0,sizeof(g_climate));
+    pthread_mutex_unlock(&g_climateMu);
+    for(int i=0;app&&names&&i<climate::kNames;++i){bmw::BasicString<char> t(climate::kName[i]);app->cdsRemovePropertyChangedEventHandler(t);}
+    if(mark)climateUnmark();
+}
 // HMI thread, every 250 ms once started: titles and texts by the phone, show requests
 class TargetPoll : public bmw::Runnable {
 public:
@@ -1062,6 +1297,7 @@ public:
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
     unsigned shownText, shownListenText, shownTitle; int shownBox[kBoxCount], shownListen, shownListenEnabled;
     char shownDr[drpage::kLines][drpage::kWidth]; int shownDrReset;   // page 61's lines as last set (-1: not yet)
+    char shownTests[kTestsLines][daynight::kWidth];   // page 79's lines as last set
     char shownStep[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
     long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
     Checker checker;
@@ -1076,6 +1312,7 @@ public:
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
         shownStep[0]=0;
+        memset(shownTests,0,sizeof(shownTests));
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
         for(int i=0;i<kBoxCount;++i){shownBox[i]=-1;boxSlots[i].e=this;boxSlots[i].i=i;}
         for(int c=0;c<kChoiceCount;++c){shownChoice[c]=shownRow[c]=-1;rowSlots[c].e=this;rowSlots[c].c=c;}
@@ -1181,6 +1418,7 @@ public:
             shownListenEnabled=en;
         }
         if(menuMask&512)drModels(force);
+        if(menuMask&kTestsPageBit)testsModels(force);
         if(menuMask&kUsbPageBit)usbRows(false,force);
         if(menuMask&kForgetPageBit)usbRows(true,force);
         if(menuMask&kBtPageBit)btRows(force);
@@ -1317,6 +1555,79 @@ public:
         }
         if(force||reset!=shownDrReset)app->setProperty(kDrButton,kPropEnabled,reset?*yes:*no);
         shownDrReset=reset;
+    }
+    // Cluster and car tests: its lines, each only when it changed; the empty ones (their box not ticked) are hidden
+    void testsModels(bool force) {
+        char text[1200],line[kTestsLines][daynight::kWidth];
+        memset(line,0,sizeof(line));
+        smallText(chartest::kStatus,text,sizeof(text));
+        chartest::label(text,line[0],sizeof(line[0]));
+        if(flagSet(kFlagDayNightLog)){
+            smallText(daynight::kStatus,text,sizeof(text));
+            daynight::lines(text,mono_s(),line+1);
+        }
+        if(flagSet(kFlagClimateLog)){
+            smallText(climate::kStatus,text,sizeof(text));
+            pthread_mutex_lock(&g_climateMu);
+            climate::lines(text,mono_s(),g_climateGuard.state,g_climate,g_trip[3]/*sensors.temperatureExterior*/,line+kClimateLine);
+            pthread_mutex_unlock(&g_climateMu);
+        }
+        smallText(diagpage::kStatus,text,sizeof(text));
+        diagpage::lines(text,g_diagLast,now_ms(),line+kDiagLine);
+        static bmw::Parcel* yes=new bmw::Parcel(true);
+        static bmw::Parcel* no=new bmw::Parcel(false);
+        for(unsigned i=0;i<kTestsLines;++i){
+            if(!force&&!strcmp(line[i],shownTests[i]))continue;
+            app->updateModel(kTestsModel[i],line[i]);
+            if(force||!line[i][0]!=!shownTests[i][0])app->setProperty(kTestsLine[i],kPropVisible,line[i][0]?*yes:*no);
+            strcpy(shownTests[i],line[i]);
+            if(i==0)plog(line[i],0);   // not the others: their ages change all the time
+        }
+    }
+    // "Start cluster character test": the request, whole or not at all (one press per 300 ms)
+    static bool testsAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kTestsButton);return true;}
+        e->lastBoxMs=tm;
+        char text[64],tmp[64];
+        const int n=chartest::request(tm,text,sizeof(text));
+        snprintf(tmp,sizeof(tmp),"%s.tmp",chartest::kRequest);
+        const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+        bool ok=false;
+        if(fd>=0){
+            ok=n>0&&write(fd,text,(size_t)n)==n;
+            close(fd);
+            ok=ok&&rename(tmp,chartest::kRequest)==0;
+            if(!ok)unlink(tmp);
+        }
+        plog("cluster character test requested, written",ok?1:0);
+        return true;
+    }
+    // "Diagnostic read test": the press is written for nbt_knob only with the car's speed known and 0 (diag_page.hpp)
+    static bool diagAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kDiagButton);return true;}
+        e->lastBoxMs=tm;
+        if(!diagpage::press(g_diagLast,g_trip[6]/*driving.speedActual*/,tm)){
+            plog("diagnostic read test: not asked for (1 speed not known, 2 moving, 3 too soon)",g_diagLast.what);
+            return true;
+        }
+        char text[40],tmp[64];
+        const int n=diagpage::request(tm,text,sizeof(text));
+        snprintf(tmp,sizeof(tmp),"%s.new",diagpage::kRequest);
+        const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+        bool ok=false;
+        if(fd>=0){
+            ok=n>0&&write(fd,text,(size_t)n)==n;
+            close(fd);
+            ok=ok&&rename(tmp,diagpage::kRequest)==0;
+            if(!ok)unlink(tmp);
+        }
+        if(!ok)g_diagLast.what=diagpage::kNotWritten;
+        plog("diagnostic read test asked for, written",ok?1:0);
+        return true;
     }
     // the hold state's view at its focus: full screen, with or without a session (user 2026-12-04: the page without a
     // session looked different in normal view; one look for every status). The hidden flag is cleared either way
@@ -1516,6 +1827,7 @@ public:
         e->showModels(false);
         if(b.flag==kFlagSessionLogs&&e->app)e->loggingModels();   // the Logging page's grey lines follow the tick
         if(b.flag==kFlagWebServer||b.flag==kFlagSshServer)webServerSync();
+        if(b.flag==kFlagClimateLog&&!boxTicked(slot->i))climateStep(0);   // now, not in up to 1 s: unticked and ticked again counts
         return true;
     }
     // a row of a selection page's list: that option (see kChoices). The page stays: BACK is the driver's (owner
@@ -1530,6 +1842,7 @@ public:
         e->lastBoxMs=tm;
         if(!listRow(p,ch.name,&row)||row<0||row>=ch.n)return true;
         choiceSet(ch,row);
+        if(slot->c==kSchemeChoice)lightsScheme();   // at once
         e->showModels(false);
         return true;
     }
@@ -1708,6 +2021,7 @@ public:
         const bool web=flagSet(kFlagWebServer)||flagSet(kFlagSshServer), dpi=resetAll();
         if(web)webServerSync();
         plog("settings reset to their defaults",0);
+        lightsScheme();   // Suggested Appearance: Automatic again
         if(dpi)e->reconnectForDpi(kDpiMin+dpiChoice().def*kDpiStep);
         e->showModels(true);
         e->backAdvanced.go(300);
@@ -1972,7 +2286,8 @@ void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
     oeDeferredTick();   // deferred OE hold-state registration & text-id row label once integration finishes
     oeProcessLeaveBack(e);
-    nightPoll();
+    climatePoll(app);
+    if(g_cds.registered)nightPoll();   // the page may start this before the values are asked for
     bool running=false;
     readStatus(&running);
     keysPoll(running);
@@ -4464,6 +4779,10 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kDrState,kFocus,onDr);
     app->addHandler(kDrYes,onDrYes);
     app->addHandler(kDrNo,onDrNo);
+    bmw::ActionDelegate onTests={&entry,&Entry::testsAction};
+    app->addHandler(kTestsButton,onTests);
+    bmw::ActionDelegate onDiag={&entry,&Entry::diagAction};
+    app->addHandler(kDiagButton,onDiag);
     for(unsigned i=0;i<kHoldCount;++i){
         bmw::ActionDelegate onHold={&entry.slots[i],&Entry::holdFocus};
         bmw::ActionDelegate onHoldVisible={&entry.slots[i],&Entry::holdVisibility};
@@ -4527,6 +4846,7 @@ void destroy(bmw::IPluginApp* p) {
     oeRestoreVtables();
     touch(kHidden);
     touch(kHmiDown);
+    climateStop(g_cds.app);
     g_cds.unsubscribe();
     g_cds.app=0;
     entry.checker.e=0;entry.verifier.e=0;entry.redirectCheck.e=0;entry.keyWatch.e=0;

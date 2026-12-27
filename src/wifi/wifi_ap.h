@@ -18,6 +18,7 @@ struct ap_cfg {
     int ht_40;                  /* 40 MHz HT40+ (ch 36+40) on 2x2 RTL8812BU */
     int ht_2ss;                 /* 2 spatial streams (MCS 0..15) on 2x2 RTL8812BU */
     int ampdu_rx;               /* 1: accept RX ADDBA (Block Ack + 32-slot reorder buffer) on QoS TIDs 0..7 */
+    int handover;               /* 1: an unused station gives its place to one that keeps asking (AP_HANDOVER_*) */
 };
 
 enum { AP_JOINED = 1,     /* associated (WPA2 starts) */
@@ -85,6 +86,8 @@ struct ap_sta {
     int msg;                         /* 1: M1 sent (waiting for M2), 3: M3 sent (waiting for M4) */
     int tries;
     long long sent_ms, last_rx_ms, assoc_ms;
+    long long connected_ms;          /* the handshake was done */
+    long long tcp_in_ms, tcp_out_ms; /* the last TCP segment of an open stream: data from it; any from us. 0: none */
     unsigned long long tx_pn;
     unsigned long long rx_pn[17];    /* the last PN received per TID (0..15) and for frames without QoS (16) */
     unsigned rx_pn_valid;            /* a bit per rx_pn entry */
@@ -103,6 +106,32 @@ struct ap_sta {
     unsigned long long hw_rx_frames, hw_tx_frames;
 };
 
+/* The one place (cfg.handover; off: a connected station keeps it until it leaves or is silent for AP_SILENCE_MS).
+ * A connected station is in use while TCP runs both ways: data from it and segments of an open stream from us. Every session
+ * has that at least every few seconds (Android Auto: the phone's ping each second; CarPlay: the picture's messages,
+ * /feedback), and both programs give one up after 20 s without at the latest. mDNS, DHCP, ARP and refused connections
+ * (a SYN, a RST) are not use: a phone that is merely on the network has those too.
+ * Another station gets the place when
+ *   - the one that has it was not in use for AP_HANDOVER_IDLE_MS, counted from its handshake at the earliest (an iPhone
+ *     that is being asked for CarPlay has 45 s to come, cp_iap2.c; a phone asked for Android Auto waits 90 s), and
+ *   - this one was refused before, its first refusal AP_HANDOVER_RETRY_MS ago or more, its last one not longer than
+ *     AP_HANDOVER_ASKING_MS ago (then its next try is a first one again): it keeps asking.
+ * The one that had to go is refused for AP_HANDOVER_AWAY_MS: it often comes back at once, and would push the new one out
+ * in the middle of its handshake. */
+#define AP_HANDOVER_IDLE_MS 45000
+#define AP_HANDOVER_RETRY_MS 2000    /* since its first refusal */
+#define AP_HANDOVER_ASKING_MS 180000 /* since its last one: Android Auto asks its phone again every 90 s */
+#define AP_HANDOVER_AWAY_MS 30000
+#define AP_REFUSED_SAY_MS 10000      /* the refusals of one station: a line at most this often */
+#define AP_REFUSED 4                 /* refused stations remembered */
+
+struct ap_refused {
+    unsigned char mac[6];
+    int used;
+    long long first_ms, last_ms, said_ms;
+    unsigned unsaid;                 /* refusals since said_ms */
+};
+
 struct ap {
     struct ap_cfg cfg;
     struct ap_io io;
@@ -112,6 +141,10 @@ struct ap {
     unsigned char rsn_ie[22];        /* ours */
     int five_ghz;
     struct ap_sta sta;               /* one station */
+    struct ap_refused refused[AP_REFUSED];
+    int away;                        /* away_mac had to give its place away at away_ms */
+    unsigned char away_mac[6];
+    long long away_ms;
     int tim_bit;                     /* the TIM in the beacon has the station's AID set */
     unsigned long long rx_mgmt, rx_data, rx_other;
 };

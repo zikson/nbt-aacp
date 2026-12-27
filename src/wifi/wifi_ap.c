@@ -423,6 +423,35 @@ static void ps_release(struct ap* ap, int all)
     }
 }
 
+/* an Ethernet frame with a TCP segment of an open stream (ACK, no SYN / RST): 1 + its data's bytes, else 0 */
+static unsigned tcp_stream(const unsigned char* eth, unsigned n)
+{
+    const unsigned char* ip = eth + 14;
+    unsigned type, hl, total, off;
+    if (n < 14 + 20)
+        return 0;
+    n -= 14;
+    type = get16be(eth + 12);
+    if (type == 0x0800) {
+        hl = (ip[0] & 0x0fu) * 4;
+        total = get16be(ip + 2);
+        if (ip[0] >> 4 != 4 || hl < 20 || ip[9] != 6 || (get16be(ip + 6) & 0x1fff))
+            return 0;
+    } else if (type == 0x86dd && n >= 40) {
+        hl = 40;
+        total = 40 + get16be(ip + 4);
+        if (ip[0] >> 4 != 6 || ip[6] != 6)
+            return 0;
+    } else
+        return 0;
+    if (total > n || total < hl + 20)
+        return 0;
+    off = (ip[hl + 12] >> 4) * 4u;
+    if (off < 20 || hl + off > total || (ip[hl + 13] & 0x16) != 0x10)
+        return 0;
+    return 1 + total - hl - off;
+}
+
 void ap_from_stack(struct ap* ap, const unsigned char* eth, unsigned n)
 {
     struct ap_sta* s = &ap->sta;
@@ -430,6 +459,8 @@ void ap_from_stack(struct ap* ap, const unsigned char* eth, unsigned n)
         return;
     if (!(eth[0] & 1) && (s->state < 3 || memcmp(eth, s->mac, 6)))
         return;   /* unicast to someone not connected */
+    if (tcp_stream(eth, n))
+        s->tcp_out_ms = now(ap);
     send_data(ap, eth, eth + 6, get16be(eth + 12), eth + 14, n - 14, 0);
 }
 
@@ -548,6 +579,7 @@ static void eapol_in(struct ap* ap, const unsigned char* e, unsigned n)
         s->state = 3;
         s->tx_pn = 0;
         s->rx_pn_valid = 0;
+        s->connected_ms = now(ap);
         say(ap, "%s connected (WPA2, AID %u)", mac_text(s->mac, m), s->aid);
         if (ap->io.event)
             ap->io.event(ap->io.ctx, AP_CONNECTED, s->mac, s->aid);
@@ -594,11 +626,80 @@ static void probe_req(struct ap* ap, const unsigned char* f, unsigned n)
     send_mgmt(ap, r, k);
 }
 
+/* how long the connected station has not been in use (wifi_ap.h, AP_HANDOVER_*) */
+static long long unused_ms(const struct ap_sta* s, long long t)
+{
+    const long long both = s->tcp_in_ms < s->tcp_out_ms ? s->tcp_in_ms : s->tcp_out_ms;
+    return t - (both > s->connected_ms ? both : s->connected_ms);
+}
+
+static struct ap_refused* refused_find(struct ap* ap, const unsigned char* mac)
+{
+    unsigned i;
+    for (i = 0; i < AP_REFUSED; ++i)
+        if (ap->refused[i].used && !memcmp(ap->refused[i].mac, mac, 6))
+            return &ap->refused[i];
+    return 0;
+}
+
+/* a refusal noted, and said (text, the address) unless this station had a line just before */
+static void refused(struct ap* ap, const unsigned char* mac, long long t, const char* text)
+{
+    struct ap_refused* r = refused_find(ap, mac);
+    char m[18];
+    unsigned i;
+    if (!r) {   /* a free entry, else the one that has not asked for the longest time */
+        r = &ap->refused[0];
+        for (i = 1; i < AP_REFUSED && r->used; ++i)
+            if (!ap->refused[i].used || ap->refused[i].last_ms < r->last_ms)
+                r = &ap->refused[i];
+        memset(r, 0, sizeof(*r));
+        memcpy(r->mac, mac, 6);
+        r->first_ms = t;
+    } else if (t - r->last_ms > AP_HANDOVER_ASKING_MS)
+        r->first_ms = t;
+    r->last_ms = t;
+    if (r->used && t - r->said_ms < AP_REFUSED_SAY_MS) {
+        ++r->unsaid;
+        return;
+    }
+    if (r->unsaid)
+        say(ap, "%s: %s (%u more since the last line)", text, mac_text(mac, m), r->unsaid);
+    else
+        say(ap, "%s: %s", text, mac_text(mac, m));
+    r->used = 1;
+    r->said_ms = t;
+    r->unsaid = 0;
+}
+
+/* the connected station gives its place to mac if it is not in use and mac keeps asking: 1, it is gone */
+static int handover(struct ap* ap, const unsigned char* mac, long long t)
+{
+    struct ap_sta* s = &ap->sta;
+    struct ap_refused* r = refused_find(ap, mac);
+    const long long unused = unused_ms(s, t);
+    char m[18], m2[18];
+    if (!ap->cfg.handover || unused < AP_HANDOVER_IDLE_MS || !r || t - r->first_ms < AP_HANDOVER_RETRY_MS ||
+        t - r->last_ms > AP_HANDOVER_ASKING_MS)
+        return 0;
+    say(ap, "handover: %s gets the place of %s: that one had no session for %lld s (connected for %lld s, %llu frames in, "
+            "%llu out)", mac_text(mac, m), mac_text(s->mac, m2), unused / 1000, (t - s->connected_ms) / 1000, s->rx_frames,
+        s->tx_frames);
+    memset(r, 0, sizeof(*r));
+    ap->away = 1;
+    ap->away_ms = t;
+    memcpy(ap->away_mac, s->mac, 6);
+    send_deauth(ap, s->mac, 3);
+    sta_left(ap, 3, "replaced by another station");
+    return 1;
+}
+
 static void auth_req(struct ap* ap, const unsigned char* f, unsigned n)
 {
     struct ap_sta* s = &ap->sta;
     unsigned char r[30];
     unsigned alg, seq, status = 0;
+    const long long t = now(ap);
     char m[18], m2[18];
     if (n < 30)
         return;
@@ -608,10 +709,15 @@ static void auth_req(struct ap* ap, const unsigned char* f, unsigned n)
         return;
     if (alg != 0)
         status = 13;   /* algorithm not supported (SAE, shared key) */
-    else if (s->state == 3 && memcmp(s->mac, f + 10, 6)) {
-        /* Keep the WPA2 peer until it leaves or ap_tick expires it. */
-        say(ap, "busy: keeping connected station, refusing another");
+    else if (ap->cfg.handover && ap->away && t - ap->away_ms < AP_HANDOVER_AWAY_MS && !memcmp(ap->away_mac, f + 10, 6)) {
+        refused(ap, f + 10, t, "handover: refusing for now the one that gave its place away");
         status = 1;
+    } else if (s->state == 3 && memcmp(s->mac, f + 10, 6)) {
+        /* Keep the WPA2 peer until it leaves or ap_tick expires it, or it gives its place away. */
+        if (!handover(ap, f + 10, t)) {
+            refused(ap, f + 10, t, "busy: keeping connected station, refusing another");
+            status = 1;
+        }
     } else if (s->state && memcmp(s->mac, f + 10, 6)) {
         say(ap, "%s authenticates while %s is here: that one goes", mac_text(f + 10, m), mac_text(s->mac, m2));
         send_deauth(ap, s->mac, 3);
@@ -623,7 +729,7 @@ static void auth_req(struct ap* ap, const unsigned char* f, unsigned n)
         sta_reset(ap);
         s->state = 1;
         memcpy(s->mac, f + 10, 6);
-        s->last_rx_ms = now(ap);
+        s->last_rx_ms = t;
         say(ap, "%s authenticated (open system)", mac_text(s->mac, m));
     }
     mgmt_header(ap, r, FC_AUTH, f + 10);
@@ -1043,6 +1149,8 @@ static void msdu_in(struct ap* ap, const unsigned char* da, const unsigned char*
     memcpy(eth + 6, sa, 6);
     put16be(eth + 12, type);
     memcpy(eth + 14, p + 8, n - 8);
+    if (tcp_stream(eth, 14 + n - 8) > 1)
+        ap->sta.tcp_in_ms = now(ap);
     ap->io.to_stack(ap->io.ctx, eth, 14 + n - 8);
 }
 
