@@ -150,6 +150,10 @@ def main():
         keygen = carplay.with_name('nbt_keygen')   # makes the pairing keys ahead; without it nbt_carplay does
         if keygen.is_file():
             files += [(keygen, 'slot/nbt_keygen', SLOT + '/nbt_keygen', '700')]
+    # Developer Options > Cluster and car tests > "Encryption speed test" (src/android_auto/cryptotest)
+    crypto = args.built.resolve() / 'programs' / 'nbt_cryptotest' if args.built else None
+    if crypto and crypto.is_file():
+        files = list(files) + [(crypto, 'slot/nbt_cryptotest', SLOT + '/nbt_cryptotest', '700')]
     # SSH and SFTP on the web interface's port (scripts/ssh_deps.py, docs/REMOTE.md): the two only together
     ssh = [args.built.resolve() / 'programs' / name for name in ('dropbear', 'sftp-server')] if args.built else []
     if ssh and all(path.is_file() for path in ssh):

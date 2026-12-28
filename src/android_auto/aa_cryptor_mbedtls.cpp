@@ -11,12 +11,26 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 namespace nbt {
 static const size_t kQueueLimit = 256 * 1024;
+
+/* Developer Options > "Android Auto: only ChaCha20 (test)": the phone is offered ChaCha20-Poly1305 alone, which costs this
+ * processor less than AES-GCM. Without the file it is offered first, before AES, and the phone picks. Whether a phone takes it
+ * alone nobody knew (2026-12-28), so a handshake that did not come to its end leaves AA_CHACHA_TRIED in RAM: from the next
+ * connection on the usual list is offered again, until a restart or a connection without the file. */
+#ifndef AA_CHACHA_FILE
+#define AA_CHACHA_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/aa.chacha20"
+#define AA_CHACHA_TRIED "/fs/ram3/nbt-aa-chacha20-tried"
+#endif
+static const int kChachaOnly[] = { MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+                                   MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+                                   MBEDTLS_TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256, 0 };
 
 struct AACryptor::State {
     mbedtls_ssl_context ssl;
@@ -29,8 +43,10 @@ struct AACryptor::State {
     size_t consumed;
     bool complete, failed;
     bool pinned, anyLeaf;
+    bool chachaOnly;
     unsigned char peer_digest[32];
-    State() : consumed(0), complete(false), failed(false), pinned(false), anyLeaf(false) {
+    State() : consumed(0), complete(false), failed(false), pinned(false), anyLeaf(false),
+              chachaOnly(false) {
         mbedtls_ssl_init(&ssl); mbedtls_ssl_config_init(&config);
         mbedtls_x509_crt_init(&cert); mbedtls_x509_crt_init(&ca);
         mbedtls_pk_init(&key); mbedtls_entropy_init(&entropy);
@@ -148,6 +164,15 @@ bool AACryptor::init() {
     if (rc) return failure("TLS defaults", rc);
     mbedtls_ssl_conf_min_tls_version(&state_->config, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&state_->config, MBEDTLS_SSL_VERSION_TLS1_2);
+    if (access(AA_CHACHA_FILE, F_OK) != 0)
+        unlink(AA_CHACHA_TRIED);
+    else if (access(AA_CHACHA_TRIED, F_OK) == 0)
+        printf("[TLS] ChaCha20 only: the last handshake with it did not end (refused or cut off), the usual ciphers now\n");
+    else {
+        printf("[TLS] ChaCha20 only (aa.chacha20)\n");
+        mbedtls_ssl_conf_ciphersuites(&state_->config, kChachaOnly);
+        state_->chachaOnly = true;
+    }
     mbedtls_ssl_conf_authmode(&state_->config, MBEDTLS_SSL_VERIFY_OPTIONAL);   /* any certificate: see verify() */
     mbedtls_ssl_conf_verify(&state_->config, State::verify, state_);
     mbedtls_ssl_conf_rng(&state_->config, mbedtls_ctr_drbg_random, &state_->rng);
@@ -187,12 +212,21 @@ bool AACryptor::handshake(std::vector<uint8_t>& out) {
         if (result)
             printf("[TLS] phone certificate not verified (0x%x), accepted\n", (unsigned)result);
         state_->complete = true;
+        if (state_->chachaOnly) unlink(AA_CHACHA_TRIED);
+        const char* cipher = mbedtls_ssl_get_ciphersuite(&state_->ssl);   // the phone's pick (docs/WORKFLOW.md)
+        printf("[TLS] cipher %s\n", cipher ? cipher : "unknown");
         return true;
     }
     if (rc == MBEDTLS_ERR_SSL_WANT_READ) return true;
     return failure("TLS handshake", rc);
 }
-bool AACryptor::startHandshake(std::vector<uint8_t>& out) { return handshake(out); }
+bool AACryptor::startHandshake(std::vector<uint8_t>& out) {
+    if (state_ && state_->chachaOnly) {
+        const int fd = open(AA_CHACHA_TRIED, O_WRONLY | O_CREAT, 0600);
+        if (fd >= 0) close(fd);
+    }
+    return handshake(out);
+}
 bool AACryptor::processHandshakeData(const uint8_t* data, size_t n, std::vector<uint8_t>& out) {
     out.clear();
     return feed(data, n) && handshake(out);

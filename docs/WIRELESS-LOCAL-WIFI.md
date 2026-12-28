@@ -272,11 +272,44 @@ back in order by `wifi_ap.c`; no A-MSDU inside them: `data_in` takes frames of 2
 out and `ba` with those put in order / given up waiting for / that came twice. The rest of this section is the T2U's.
 Frames to the iPhone go at MCS 7 (OFDM 54 to a station without HT); management and EAPOL frames at 6 Mbit/s; the chip
 falls back to lower rates after failed tries. Aggregation is declined (ADDBA answered with status 37), so the iPhone
-sends single frames; A-MSDU is taken. Encryption is done by nbt_wifi (CCMP in software, Mbed TLS), not by the chip.
+sends single frames; A-MSDU is taken. Encryption is done by nbt_wifi (CCMP in software, Mbed TLS), not by the chip, unless
+`wifi.hwcrypto` is there (below).
 The firmware's IQ calibration runs once after the start. Power save: frames for a dozing iPhone are kept (up to 64),
 the beacon's TIM tells it, a PS-Poll or its waking up releases them. Whether it dozes says the power management bit of its
 frames to us, also of those that came at the second try only (the stick has acknowledged them, so the iPhone takes it that
 we know), and not of its probe requests.
+
+### Encryption in the T2U's chip (test, off by default)
+
+Developer Options > "Wi-Fi: encryption in the stick (test)" makes the file `wifi.hwcrypto` in
+`/var/opt/hmi/data/rw/NbtAndroidAutoRT/`. With it an RTL8821AU stick does the CCMP of the phone's own frames, and the head
+unit's processor is spared that work. Tested on a PC against a pretend stick only; it has not run in a car or on a real stick yet.
+
+- On: from the next start of nbt_wifi (the stick plugged in again, or a restart of the NBT). Off: untick; the connection there
+  is goes on as it is, the next one is in software again. Without the file nothing is different from before.
+- The phone's key goes into the chip's key memory after the WPA2 handshake, and out of it when the phone leaves, before the
+  next handshake and when nbt_wifi stops. Group frames and the handshake stay in software. Packet numbers are checked by
+  nbt_wifi as before.
+- Nothing goes out unencrypted: nbt_wifi leaves a frame to the chip only while the last frame from the phone was decrypted by
+  it, so that the key is known to be there and right. Any other frame it encrypts itself. The key stays in the chip until the
+  frames given to it are sent (10 s at most).
+- A frame the chip did not decrypt is decrypted by nbt_wifi.
+- The way back is automatic: no frame decrypted by the chip in the first 8 s after the handshake, or more than 50 in a row
+  that it did not decrypt, and nbt_wifi does it in software from then on, for this connection and all later ones until it
+  starts again. The phone stays connected. A phone that sends nothing at all in those 8 s has the same effect.
+- What nbt_wifi cannot see: frames the chip encrypts wrongly. The phone would throw them away. Untick the box when the
+  phone connects but no session starts, or it breaks off.
+
+Log:
+- `wifi: the stick encrypts and decrypts the phone's frames (wifi.hwcrypto)` once as the access point starts,
+- `handshake done (ccmp=hw, ampdu-rx=off)` for a connection with its key in the chip, `ccmp=sw` for one without,
+- every 30 s, after the station's frames: `by the stick 105 in / 102 out, in software 0 / 3, not decrypted by it 0`. The first
+  few frames out are always in software,
+- `wifi: encryption in the stick does not work: ...; in software from now on, until nbt_wifi starts again` with the reason and
+  the numbers: the way back; the 30 s line then ends with `(given up)`,
+- `wifi: encryption in the stick: the key could not be written (N): this connection in software`: a register write failed.
+
+### Buffers and threads
 
 Nothing on the way waits for anything slower (every stick). A stick keeps what it receives only for a moment; what does not
 fit is lost although the iPhone sent it well.
@@ -342,6 +375,11 @@ On a PC (WSL / Linux, gcc; the build lines are in the files' headers):
   RSN refused.
 - `src/wifi/test_wifi_usb_host.c` (12 checks): `wifi_usb.c` against a pretend USB stack: 20000 transfers, each once and in
   order, the next read always with the stack before one is looked at; errors, refusals, the end with a read under way.
+- `src/wifi/test_wifi_hwcrypto_host.c` (82 checks): `wifi.hwcrypto` with the whole nbt_wifi and the RTL8821AU's driver on a
+  pretend stick (registers, key memory, transmit queue, descriptors) and a phone that checks each frame: the key's words and
+  their order, the descriptors' bits, the key taken out only after the last frame for it, the way back, failing and slow
+  register writes, 40 sessions in any order with nothing in the clear. Built a second time with the sources from before
+  `wifi.hwcrypto`, it shows that without the file every control transfer, frame and log line is the same.
 - `src/android_auto/test_usb_sticks_host.c`: native_service knows every stick of `WUSB_IDS` (the access point never
   starts for one it does not know).
 - `src/wifi/rtw88/test_kcompat_host.c`: `kcompat.h` against the kernel's definitions where rtw88 depends on their

@@ -22,7 +22,7 @@ Options marked **\*** take effect after a restart (**System** > **Reboot**). You
 |---|---|---|
 | Layout | Full screen, Split screen (leaves room for iDrive's split screen) or MINI (leaves the round display's edges free). From the next connection. | Full screen |
 | Driver side | Which side the CarPlay dock and the Android Auto bar sit on. Automatic follows the car. | Automatic |
-| Suggested Appearance | Light or dark maps. Automatic follows the headlights. | Automatic |
+| Suggested Appearance | Light or dark maps. Automatic follows the headlights. Automatic (Light Sensor) follows the car's own day / night signal, as the instrument cluster does; until the car's signal comes after a start (it is asked for, else at its next change), and on a car that does not send it, the headlights and the parking lights. When the ignition goes off at night the phone stays dark. | Automatic |
 | Overlay | A box with trip data, vehicle data or both over the picture; **Show overlay on the left side**; **Show frame rate**. | None |
 
 ## Sound
@@ -54,6 +54,7 @@ Options marked **\*** take effect after a restart (**System** > **Reboot**). You
 |---|---|---|
 | Show directions in cluster / HUD | Turn arrow, distance and street in the instrument cluster and the head-up display ([docs/CLUSTER-GUIDANCE.md](CLUSTER-GUIDANCE.md)). | On |
 | Show speed limit | Waze only: the speed limit sign on Waze's map next to the arrow, while the map is on screen. It's the map's limit, not the car's own sign. | Off |
+| Arrival time and distance in the cluster | While the phone guides, the arrival time and the distance to the destination in the cluster's on-board computer, and the cluster's arrival mark beside the fuel gauge. The time is the cluster's clock plus the phone's time to the destination, so it can differ from the phone's by a minute. Not with Waze on an iPhone, which gives the car neither. Seen on one car with Android Auto (F10, 6WB cluster); not tested in a car: CarPlay, imperial units, a 12-hour clock, a 6WA cluster. Greyed out without "Show directions in cluster / HUD". | Off |
 | Mute audio when announcing navigation | The same option as in Sound. | Off |
 | Offer CarPlay / Android Auto data from vehicle's GPS \* | The phone's maps take the car's position instead of the phone's GPS. CarPlay also gets the car's speed and, where the car gives wheel and yaw data, a position in tunnels ([details](CARPLAY.md#the-cars-gps)). | Off |
 | Dead reckoning | What was learned of your car's wheels and turns for tunnels. **Reset dead reckoning learning** starts again. Greyed out without the option above. | |
@@ -68,6 +69,14 @@ Options marked **\*** take effect after a restart (**System** > **Reboot**). You
 | Developer Options > Hide image | Hides the picture while everything else keeps running. | Off |
 | Developer Options > Decode picture in software \* | Decodes the picture with the NBT's processor instead of its video chip. | Off |
 | Developer Options > Limit display rate to 30 FPS \* | Asks the phone for 30 frames per second instead of up to 60. | Off |
+| Developer Options > Connecting screen (test) \* | Shows a screen in the car's look while a phone connects. New, it has only run in a MINI. | Off |
+| Developer Options > Wi-Fi: idle phone gives way (test) | The car's Wi-Fi takes one phone. When a phone that is only connected keeps another one out, it has to make room for the one that keeps asking. Works within 30 seconds. Not tried in a car. | Off |
+| Developer Options > Wi-Fi: encryption in the stick (test) \* | With a TP-Link Archer T2U Nano or another RTL8821AU stick: the stick encrypts the Wi-Fi instead of the NBT's processor. Goes back by itself if the stick does it wrong. Not tried in a car. | Off |
+| Developer Options > Android Auto: only ChaCha20 (test) | Offers the phone only this encryption, which costs the NBT's processor less. From the next connection. If the phone does not take it, that connection fails and the next one is as usual. Not tried in a car. | Off |
+| Developer Options > CarPlay queue in the cluster (test) | A turn of the steering wheel's roller lists the songs coming up in the cluster, and a push plays one. From the next connection. Not tried in a car. | Off |
+| Developer Options > Speed and gear to Android Auto \* | Gives the phone the car's speed, gear and parking brake. | On |
+| Developer Options > Car Bluetooth for AA calls \* | Tells the phone the car's Bluetooth address, so Android Auto's calls play in the car. | On |
+| Developer Options > AA phone as car telephone (test) \* | With wireless Android Auto: connects the phone as the car's telephone when no phone is. Needs the option above. Not tried in a car. | Off |
 | Developer Options > Android Auto DPI | Size of Android Auto's text and icons, 100 to 200. Changing it reconnects the phone. | 150 |
 | Developer Options > Rounded corners in CarPlay | Rounded screen corners instead of square ones. | Off |
 | Developer Options > Phone button shows Favourites first | The steering wheel's <kbd>PHONE</kbd> button shows the iPhone's favourites first. Greyed out with Keep phone connected: Always. | Off |

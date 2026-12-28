@@ -45,6 +45,7 @@ settings, and the slots `slot-a/` and `slot-b/`, each a complete version) and `/
 | `libNbtAndroidAuto.so` | `idrive/aa_loader.c`, `idrive/NbtAndroidAuto.manifest` | The loader iDrive loads: picks the slot, the USB stick, the broken mark; no library named. |
 | `nbt_wifi` | `wifi/nbt_wifi.c` (main), `wifi/wifi_usb.c` (the stick), `wifi/wifi_ap.c` (access point, WPA2), `wifi/wifi_crypto.c`, `wifi/wifi_dhcp.c`, `wifi/wifi_link.c`, `wifi/wifi_conf.c`, `wifi/rtwn/` (the RTL8821AU code ported from FreeBSD, ISC / BSD-2-Clause; its headers downloaded by the build, `scripts/wifi_deps.py`), `wifi/rtw88/` (the RTL8812BU: Linux's rtw88 downloaded unchanged by the build, with `kcompat.h` and `rtw88_glue.c`; GPL-2.0 OR BSD-3-Clause) | Local wireless mode: [docs/WIRELESS-LOCAL-WIFI.md](../docs/WIRELESS-LOCAL-WIFI.md). Host tests `wifi/test_wifi_host.c`, `wifi/rtw88/test_kcompat_host.c`. |
 | `nbt_iapgate` | `carplay/nbt_iapgate.c` | Local wireless mode: keeps BMW's iPod driver (`io-fs-media`) off `/dev/IAP1`. |
+| `nbt_cryptotest` | `android_auto/cryptotest/nbt_cryptotest.c`, `android_auto/cryptotest/ghash_sse2.c` + two copies of Mbed TLS's `gcm.c` (`scripts/mbedtls_gcm_copies.py`) | Measures how fast the processor decrypts Android Auto's data (Developer Options > Cluster and car tests > Encryption speed test, [docs/WORKFLOW.md](../docs/WORKFLOW.md#encryption-speed-test)). |
 | `nbt_remote` | `remote/nbt_remote.cpp` | iDrive's screen and controller in the browser (Developer Options > Enable web interface on port 8000, [docs/REMOTE.md](../docs/REMOTE.md)). |
 | `dropbear`, `sftp-server` | `ssh/` (their `config.h` and the login; the sources are fetched, `scripts/ssh_deps.py`) | SSH and SFTP on the web interface's port (Developer Options > Enable SSH and SFTP on port 8000). |
 
@@ -68,7 +69,13 @@ The protocol itself (version exchange, TLS, service discovery, channels) is **NB
 - [patches/nbt-aad-aa_session-video-acks.patch](../patches/) acknowledges video frames once the decoder took them (flow control).
 - [patches/nbt-aad-zz-sensor-gps.patch](../patches/), only with `NBT_CAR_GPS=1` (Features "Use the car's GPS in CarPlay /
   Android Auto"): the sensor channel declares LOCATION, NIGHT_MODE and DRIVING_STATUS, and `postLocation` sends the
-  car's position (Rainer Tok's).
+  car's position (Rainer Tok's), or parked a drive played back (nbt_carplay's `cp_replay.c`, the web page's Route tab).
+- Taken over from later NBT-AAD versions (the commits are named in each patch): [nbt-aad-zz-sensor-vehicle.patch](../patches/)
+  sends the car's speed, gear and parking brake (`android_auto/aa_car.h`, `android_auto/knob/wheel_speed.hpp`),
+  [nbt-aad-zz-session-bluetooth.patch](../patches/) answers the phone's Bluetooth pairing request (calls),
+  [nbt-aad-zz-session-fragments.patch](../patches/) handles messages in several frames, and
+  [nbt-aad-zz-session-rx-deadline.patch](../patches/) times the phone's silence from its last byte. Host test of the
+  patched core: `android_auto/test_session_car_host.cpp`.
 
 `scripts/build_all.py` applies all of this automatically and builds every program (see DEVELOPMENT.md).
 - `scripts/mbedtls_legacy_time.py` patches Mbed TLS to accept the old UTCTime format of some phone certificates.

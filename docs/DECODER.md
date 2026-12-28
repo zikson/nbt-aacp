@@ -30,10 +30,13 @@ Used whenever `nbt_decoder` is installed, at 60 fps; no file is needed. Optional
 | `decoder.panelbg` | The box's background as hex RRGGBBAA (default 000000B4, translucent black; FF = opaque). Text and icons are white on a dark background and black on a light one; the 1 px outline is derived from it (lighter on dark, darker on light). Grey is exact; with a coloured one red and blue may come out swapped (not traced) |
 | `decoder.panelflip` | The box's bitmap: 1 rows reversed, 2 columns reversed, 3 both (default 0) |
 | `decoder.novolume` | No volume popup over the picture (Sound > "Show volume changes": Disabled; read every second; wins over `decoder.volpill`) |
-| `decoder.volpill` | Compact CarPlay-style volume pill (376x48) at the top of the screen with slide-and-fade animation and neutral dark/white styling, instead of the stock 540x84 bar (Sound > "Show volume changes": Compact; PR 148 by RobertStaceyCodes; read every second) |
+| `decoder.volpill` | The volume popup in the phone's own style at the top of the screen, with slide-and-fade animation, instead of the stock 540x84 bar (Sound > "Show volume changes": Compact): in a CarPlay session (and while no phone is known yet) the compact CarPlay-style pill (376x48, neutral dark/white; PR 148 by RobertStaceyCodes), in an Android Auto session Android Auto's own look (344x56, 11 px from the compact pill's centre toward the navigation bar; Material 3 slider, its light colours in the car's day; `nbt_volume_aa.h`). Read every second; the phone's kind comes from `kind=` in `/fs/ram3/nbt-aa-state` |
 | `decoder.showfps` | Frame rate overlay in the top left corner: pictures shown in the last second, updated every second, white on opaque black ("Show frame rate" in Display > Overlay; read every second; nothing drawn or uploaded while off; full width only, like the box) |
 | `decoder.panelsize` | The box's size, set by "Widget size" in iDrive's Android Auto page: `full` = full width (384 px); none (the default) or `small` = 256 px (same right edge, x 1003) with two pages, page 2 with `/fs/ram3/nbt-aa-panel-page2`; `trip` / `car` = 256 px with only that page. "Use large info overlay" in iDrive's Advanced settings writes `full` or removes it; read every second, the box changes size at once |
 | `decoder.args` | One line of extra arguments for `nbt_decoder` |
+| `decoder.splash` | "Connecting screen (test) *" in Settings > System > Developer Options, off by default, read as `nbt_decoder` starts: the OEM brand-aware connecting splash screen (1280×480 only; upstream pull 349, on without a file there). With it the car stream is set up as `nbt_decoder` starts, not with the first phone picture. It auto-detects MINI NBT via `/mnt/data/iba` symlink / `car-make` vs BMW NBT iDrive 4 / BMWi / RR, follows `driving.mode` dynamic accent color, and hides automatically when the first phone frame arrives or reverse/PDC starts) |
+| `decoder.nosplash` | Keeps the connecting splash screen off also with `decoder.splash` |
+| `decoder.splashcolor` | Hex `RRGGBB` override for the connecting splash screen's accent color (otherwise dynamic from `driving.mode`: MINI MID amber `#FF6A00`, SPORT red, GREEN green; BMW Comfort orange-red, Sport red, Eco Pro blue) |
 | `decoder.bgvideo` | Keep decoding while the Android Auto / CarPlay page is not on screen. Default (since 2026-11-25): nothing is decoded then; Android Auto gets video focus NATIVE and pauses its video, `nbt_carplay` drops the iPhone's frames; back on the page both send a fresh key frame |
 | `decoder.delay` | Seconds after iDrive's `MARKER HMIReady` before the first session at boot (default 2) |
 | `decoder.showdelay` | Seconds of uptime before Android Auto is brought to the front (start at boot, long BACK, AUX; default 40) |
@@ -430,7 +433,44 @@ the stock popup names the audio.
   using a monochrome dark/white palette on entries 10..15 (unaffected by red/blue channel swap), mode-specific icons
   (speaker, tilted telephone handset for calls, microphone for voice prompts, slashed speaker when muted), smooth bar
   easing, and a 180 ms slide-down/fade-in and 220 ms slide-up/fade-out animation around a 1.8 s hold. Read every
-  second; switches live without rebooting.
+  second; switches live without rebooting. In an Android Auto session the next look takes its place.
+- Android Auto's look (`decoder.volpill` in an Android Auto session, `nbt_volume_aa.h`): after Material 3
+  Expressive's slider, a dark pill 344x56 with fully rounded ends at y 14, centred in the columns beside Android
+  Auto's navigation bar (left / right-hand drive aware): 32 px narrower than the compact pill and its centre 11 px
+  (`VAA_SHIFT`) from the pill's toward the bar (not past the bar), so that it stays clear of the turn banner on the
+  bar's side and the media card on the other side of Android Auto's wide layout at the top of the map. Like the
+  pill it is clear of the frame rate box at full width and may cover it in a split screen (the box is whole again
+  when it leaves); narrower down to 300 px where there is less room, nowhere below that. In it the speaker (crossed
+  out when muted, a handset during a call) and a 16 px track: a light blue filled part, a thin white handle, a
+  blue-grey empty part with a stop dot at its end. It has the compact pill's life cycle (the same slide in, hold,
+  slide out, a step while it leaves brings it back, the handle eased to its new place) and its buffers (352x64 with
+  the shadow fits the stock 540x84 ones); no text. Around the pill lies a soft shadow, Material's elevation level 2: a
+  key part (1 px down, blur 2 px, opacity 0.30) and an ambient one (2 px down, blur 6 px, spread 2 px, opacity 0.15),
+  together alphas 1..5 of 15, in the look's near-black entry (10, the panel's; in the light colours 15, the icon's). It
+  reaches 4 px to the sides, 2 px up and 6 px down, never into the navigation bar's columns; the pill's own pixels and
+  place do not depend on it. One look value decides everything (`vol_look()`: Regular = the stock popup,
+  Compact = the compact pill with CarPlay or no phone known yet, Android Auto's look with Android Auto); when it
+  changes (the setting, or the phone's kind with Compact) the popup is taken out, the palette uploaded anew and the
+  next step draws the new look.
+- Its colours: the panel, its grey and the white are the compact pill's palette entries (10, 11, 15) unchanged; its
+  light blue (168,199,250) and blue-grey (62,71,89) take entries 14 and 13 while it is on. The unit shows palette
+  entries 10..15 with red and blue swapped (see `sub_ycrcb`), so these two are fed B, G, R (`sub_palette_make`), as
+  the stability notice's text is, and reach the screen as meant. Entry 12 is left alone, so the frame rate box's text
+  (entries 11, 12, 15) keeps the pill's colours; entry 13 is also the stability notice's corners (and the frame rate
+  box's while the notice is up), which are a slightly lighter blue-grey while this look is on.
+- In the car's day it comes in its light colours (Material's light scheme): a white panel (255,255,255), a pale blue
+  empty part (211,227,253), a blue fill and stop dot (11,87,208), a near-black icon and handle (31,31,31). Day is
+  what the Android Auto session tells the phone (`night_mode.h`, the same rule as `aa_video_capture.cpp` `car_night`:
+  "Suggested Appearance" Always Light / Always Dark, else the headlights in Automatic, the car's own day / night signal in
+  Automatic (Light Sensor), the headlights and the parking lights until it is known), read from `color-scheme`,
+  `/fs/ram3/nbt-aa-night` and
+  `/fs/ram3/nbt-aa-night-car` each time the look comes in; night, no answer or no file is the dark look as above. It
+  follows what the car tells the phone, not what the phone shows (its own setting may keep its map dark or light).
+  No palette entry is free, so the light look takes entries 10, 13, 14 and 15 only while it is in the picture
+  (`vol_light_sync`, once a round before the picture's upload) and gives them back as soon as it is gone: during those
+  two seconds a stability notice would be white (its corners pale blue) with its red or green text, and the frame
+  rate box's brightest text pixels near-black on its black inside, which is pale blue (entry 13) while the notice is
+  up; its outline and the text's edges stay grey.
 
 ## Stability notice
 
@@ -488,7 +528,8 @@ The message will auto dismiss in 0:10.
   main thread under one lock.
 - Only when a check is running as `nbt_decoder` starts (`/fs/ram3/nbt-aa-notice` exists): then the thread, the lock
   and the boot picture; the thread ends with the check. A proven version starts none of them (the lock calls do
-  nothing), native_service writes no `hmi.ready`, and the decoder runs as it did before the notice.
+  nothing), native_service writes no `hmi.ready`, and the decoder runs as it did before the notice (with
+  `decoder.splash`, above, the lock, `hmi.ready` and the boot picture are there without a check too).
 - Emulator: `scripts/emulator/notice_emu.c` draws the same picture with the same code into the GL bridge's overlay
   (`scripts/emulator.py`).
 - Car 2026-12-11 (the first version of it): shown over CarPlay / Android Auto, but in blue and with the phone's picture

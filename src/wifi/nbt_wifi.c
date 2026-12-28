@@ -67,12 +67,29 @@ const struct wusb_id WUSB_IDS[] = {
 #define FIRMWARE_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-firmware/"
 #define WIFI_NO_AMPDU_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-no-ampdu"
 #define WIFI_NO_HWCRYPTO_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi-no-hwcrypto"
+/* there: the access point's one place goes to a phone that keeps asking when the one that has it is not in use (wifi_ap.h,
+ * AP_HANDOVER_*). Read when the access point starts and with each statistics line */
+#define WIFI_HANDOVER_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi.handover"
+/* there: an RTL8821AU stick encrypts and decrypts the phone's frames itself (wifi_ap.h, AP_HW_*; an RTL8812BU does it without
+ * this file). Read when the access point starts; gone later: from the next connection on nothing of it */
+#define WIFI_HWCRYPTO_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi.hwcrypto"
+
+static int handover_on(void)
+{
+    return access(WIFI_HANDOVER_FILE, F_OK) == 0;
+}
 
 static int flag_off(const char* env_name, const char* path)
 {
     const char* e = getenv(env_name);
     return (e && e[0] == '1') || access(path, F_OK) == 0;
 }
+
+static int hwcrypto_on(void)
+{
+    return flag_off("NBT_WIFI_HWCRYPTO", WIFI_HWCRYPTO_FILE);
+}
+
 static const struct {
     const char* file;
     unsigned size;
@@ -187,6 +204,11 @@ void rtwn_delay(struct rtwn_softc* sc, int usec)
 {
     (void)sc;
     wusb_spin_us((unsigned)usec);
+}
+
+long long rtwn_now_ms(void)
+{
+    return ms_now();
 }
 
 /* rtwn_usb_setup_endpoints(): management frames and beacons on the first bulk-out pipe, best-effort data on the third
@@ -375,6 +397,31 @@ static int g_onboard;   /* the head unit's own module: no stick, no 802.11 of ou
 static unsigned long long g_write_failed;
 static struct ieee80211_channel g_chan;
 
+/* The station's key in an RTL8821AU (WIFI_HWCRYPTO_FILE). All of it under g_ap_m, from the thread that has it: the reading one
+ * (ap_event within ap_rx_ex) or run()'s loop. A register is one control transfer under wifi_usb.c's own lock, 2.6 s at most
+ * when the stick does not answer; no other lock is taken in between. */
+static int g_hw_gave_up;        /* the chip's CCMP did not work: not tried again until nbt_wifi starts again */
+static long long g_key_next;    /* a key on its way out: the next try */
+
+static void stick_key_out(void)
+{
+    const int rc = rtwn_r21au_key_del(&g_sc, 0);
+    g_key_next = ms_now() + (rc && rc != EBUSY ? 2000 : 100);
+}
+
+/* 1: the chip has it */
+static int stick_key_in(const struct ap_sta* s)
+{
+    int rc;
+    if (g_hw_gave_up || !hwcrypto_on())
+        return 0;
+    rc = rtwn_r21au_key_set(&g_sc, s->mac, s->ptk + PTK_TK);
+    if (rc)
+        say("wifi: encryption in the stick: the key could not be written (%d): this connection in software", rc);
+    g_key_next = ms_now() + 100;
+    return !rc;
+}
+
 static int ap_send(void* ctx, const unsigned char* f, unsigned n, int mgmt, int mcast, unsigned rate, int sgi)
 {
     unsigned char b[RTWN_TX_DESC_SIZE + 2400];
@@ -386,6 +433,8 @@ static int ap_send(void* ctx, const unsigned char* f, unsigned n, int mgmt, int 
     if ((unsigned)g_sc.txdesc_len + n > sizeof(b) || g_sc.gone)
         return -1;
     rtwn_r21au_tx_desc(&g_sc, b, (int)n, mgmt, mcast, (uint8_t)rate, sgi);
+    if (g_ap.tx_hw && rtwn_r21au_tx_desc_ccmp(&g_sc, b))
+        return -1;   /* no key in the chip: it would go out as it is */
     memcpy(b + g_sc.txdesc_len, f, n);
     return rtwn_r21au_send(&g_sc, mgmt ? 0 : 1, b, g_sc.txdesc_len + (int)n) ? -1 : 0;
 }
@@ -429,13 +478,18 @@ static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg
         say("wifi: station %s joined (AID %u)", mac_text(mac, m), arg);
         if (g_rtw88)
             rtw88_nbt_sta(&g_ap.sta, 1);   /* mac80211's sta_add: rate adaptation, media status */
-        else
+        else {
             rtwn_r21au_media_status(&g_sc, 2, 1);   /* rtwn_newassoc(): the firmware's MSR report for its macid */
+            if (g_ap.cfg.hw_pair)
+                stick_key_out();   /* of the connection before */
+        }
     } else if (ev == AP_CONNECTED) {
         if (g_rtw88 && !flag_off("NBT_WIFI_NO_HWCRYPTO", WIFI_NO_HWCRYPTO_FILE)) {
             if (!rtw88_nbt_set_keys(g_ap.sta.ptk + PTK_TK, g_ap.gtk))
                 g_ap.sta.hw_ccmp = 1;
         }
+        if (g_ap.cfg.hw_pair)
+            g_ap.sta.hw_ccmp = stick_key_in(&g_ap.sta);
         say("wifi: station %s joined, handshake done (ccmp=%s, ampdu-rx=%s)", mac_text(mac, m),
             g_ap.sta.hw_ccmp ? "hw" : "sw", g_ap.cfg.ampdu_rx ? "on" : "off");
         pthread_mutex_lock(&g_link_m);
@@ -451,12 +505,26 @@ static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg
         pthread_mutex_unlock(&g_link_m);
         if (g_rtw88)
             rtw88_nbt_sta(&g_ap.sta, 0);
-        else if (!g_sc.gone)
+        else if (!g_sc.gone) {
             rtwn_r21au_media_status(&g_sc, 2, 0);   /* rtwn_node_free() */
+            if (g_ap.cfg.hw_pair)
+                stick_key_out();
+        }
         memcpy(b, mac, 6);
         b[6] = (unsigned char)(arg >> 8);
         b[7] = (unsigned char)arg;
         link_send(WL_STA_LEFT, b, 8);
+    } else if (ev == AP_HW_OFF) {
+        const struct ap_sta* s = &g_ap.sta;
+        char why[80];
+        g_hw_gave_up = 1;
+        stick_key_out();
+        if (arg == AP_HW_NO_PROOF)
+            snprintf(why, sizeof(why), "no frame decrypted by it in %d s", AP_HW_PROOF_MS / 1000);
+        else
+            snprintf(why, sizeof(why), "%u frames in a row not decrypted by it", s->hw_failed);
+        say("wifi: encryption in the stick does not work: %s (%llu decrypted by it, %llu not, %llu of them in software); in "
+            "software from now on, until nbt_wifi starts again", why, s->hw_rx_taken, s->hw_rx_failed, s->sw_rx_frames);
     }
 }
 
@@ -536,7 +604,7 @@ static void* rx_thread(void* arg)
             if (c2h)
                 ++g_rx_c2h;
             if (f)
-                rx_frame_ex(f, (unsigned)flen, 0);
+                rx_frame_ex(f, (unsigned)flen, g_sc.sc_hwcrypto != RTWN_CRYPTO_SW && rtwn_r21au_rx_decrypted(b + at));
             if (used <= 0)
                 break;
             at += used;
@@ -804,6 +872,8 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
             say("wifi: the chip did not answer (%d)", rc);
             goto out;
         }
+        if (!g_hw_gave_up && hwcrypto_on())
+            g_sc.sc_hwcrypto = RTWN_CRYPTO_PAIR;
         memcpy(mac, g_sc.sc_ic.ic_macaddr, 6);
         rc = rtwn_r21au_init(&g_sc, &g_chan);
         if (rc) {
@@ -829,6 +899,13 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
         if (!flag_off("NBT_WIFI_NO_AMPDU", WIFI_NO_AMPDU_FILE))
             cfg.ampdu_rx = 1;
     }
+    if (!g_rtw88 && g_sc.sc_hwcrypto != RTWN_CRYPTO_SW) {
+        cfg.hw_pair = 1;
+        say("wifi: the stick encrypts and decrypts the phone's frames (wifi.hwcrypto)");
+    }
+    cfg.handover = handover_on();
+    if (cfg.handover)
+        say("wifi: an unused phone gives its place to one that keeps asking (wifi.handover)");
     memset(&io, 0, sizeof(io));
     io.send = ap_send;
     io.to_stack = ap_to_stack;
@@ -881,6 +958,8 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
             next_tick = t + 100;
             pthread_mutex_lock(&g_ap_m);
             ap_tick(&g_ap);
+            if (g_sc.hwkey == RTWN_HWKEY_LEAVING && t >= g_key_next)
+                stick_key_out();
             pthread_mutex_unlock(&g_ap_m);
         } else if (g_ap.sta.ba_active_mask) {
             pthread_mutex_lock(&g_ap_m);
@@ -902,7 +981,11 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
         if (t >= next_stats) {
             char air[160] = "";
             unsigned most, dropped;
+            const int handover = handover_on();
             next_stats = t + 30000;
+            pthread_mutex_lock(&g_ap_m);
+            g_ap.cfg.handover = handover;
+            pthread_mutex_unlock(&g_ap_m);
             pthread_mutex_lock(&g_link_m);
             most = g_lq_most;
             dropped = g_lq_dropped;
@@ -916,7 +999,10 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
                          "; heard at %d dBm, sent at %u Mbit/s, %u USB fails; hw-ccmp %llu/%llu, ba %llu/%llu/%llu",
                          dbm, rate / 10, failed, g_ap.sta.hw_rx_frames, g_ap.sta.hw_tx_frames, g_ap.sta.ba_reordered,
                          g_ap.sta.ba_flushed, g_ap.sta.ba_dups);
-            }
+            } else if (g_ap.cfg.hw_pair)
+                snprintf(air, sizeof(air), "; by the stick %llu in / %llu out, in software %llu / %llu, not decrypted by it "
+                         "%llu%s", g_ap.sta.hw_rx_frames, g_ap.sta.hw_tx_frames, g_ap.sta.sw_rx_frames,
+                         g_ap.sta.sw_tx_frames, g_ap.sta.hw_rx_failed, g_hw_gave_up ? " (given up)" : "");
             /* the station's own frames and everything heard (a busy channel: others' beacons and data) */
             say("wifi: %llu transfers in, %llu frames (%llu management, %llu data, %llu other), %llu reports; station %s, "
                 "%llu frames in (%llu never came), %llu out (%llu dropped while it dozed)%s; to nbt_carplay in these 30 s: "

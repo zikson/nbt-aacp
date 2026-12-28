@@ -32,7 +32,9 @@ CONFIGURATION_PLACES = ([Path("C:/Program Files (x86)/QNX Software Systems"),
                          Path("C:/Program Files/QNX Software Systems")] if os.name == "nt" else [])
 LOCAL_CONFIGURATION = ROOT / "local" / "qnxconfig"
 CC = ["-V4.4.2,gcc_ntox86"]
-CXX = ["-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O1", "-Wall", "-D_QNX_SOURCE", "-Wc,-std=gnu++0x"]
+# -O2 as the C parts; without its strict aliasing, which none of this C++ was written for (no file warns with it)
+CXX = ["-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O2", "-Wc,-fno-strict-aliasing", "-Wall", "-D_QNX_SOURCE",
+       "-Wc,-std=gnu++0x"]
 
 
 def host_dir(sdp=None):
@@ -381,7 +383,7 @@ LWIP = ["core/init.c", "core/def.c", "core/inet_chksum.c", "core/ip.c", "core/me
         "core/ipv4/etharp.c", "core/ipv4/icmp.c", "core/ipv4/ip4.c", "core/ipv4/ip4_addr.c", "core/ipv4/ip4_frag.c"]
 CARPLAY = ["nbt_carplay", "cp_util", "cp_acp", "cp_usb", "cp_lockdown", "cp_iap2", "cp_ncm", "cp_net_lwip", "cp_bplist",
            "cp_crypto", "cp_airplay", "cp_screen", "cp_alt", "cp_audio", "cp_codec", "cp_mic", "cp_input", "cp_tel",
-           "cp_callplan", "lwip_port/sys_arch", "cp_location", "cp_dr", "cp_loc_feed",
+           "cp_callplan", "lwip_port/sys_arch", "cp_location", "cp_dr", "cp_loc_feed", "cp_replay",
            # local wireless mode (docs/WIRELESS-LOCAL-WIFI.md)
            "cp_wifi", "cp_bt", "cp_mdns", "cp_mdns_msg", "cp_web", "../wifi/wifi_link"]
 # nbt_wifi (src/wifi/): the access point on the USB Wi-Fi stick; rtwn/ is the RTL8821AU code ported from FreeBSD,
@@ -460,6 +462,21 @@ def keygen(b, tlsinc, tlslibs):
     if not (ok and b.run(b.cc("-O2", "-Wall", "-Wextra", "-Wc,-std=gnu99", *tlsinc, "nbt_keygen.c", *fast, tlslibs[-1],
                               "-o", (b.out / "nbt_keygen").as_posix()), b.work / "src/carplay")):
         b.say("SKIPPED: nbt_keygen did not compile (see build.log)")
+
+
+def cryptotest(b, tlsinc, tlslibs):
+    """nbt_cryptotest: Mbed TLS's crypto library as every program has it, beside it the two copies of its gcm.c under names
+    of their own (scripts/mbedtls_gcm_copies.py), compiled as the library is. -fno-strict-aliasing: its large table's code
+    needs it (gcc 4.4 warns); -msse2 and the order of the instructions: ghash_sse2.c only."""
+    src, lib = b.work / "src/android_auto/cryptotest", b.work / "mbedtls-3.6.7" / "library"
+    flags = ["-O2", "-Wall", "-Wextra", "-Wc,-std=gnu99"]
+    copies = [*flags, "-D_QNX_SOURCE", "-D_FILE_OFFSET_BITS=64", "-Wc,-fno-strict-aliasing", "-I" + lib.as_posix(), *tlsinc]
+    objects = {"cryptotest_gcm_table": copies, "cryptotest_gcm_sse2": copies,
+               "ghash_sse2": [*flags, "-Wc,-msse2", "-Wc,-fno-schedule-insns2"]}
+    ok = all(b.run_all([(b.cc(*args, "-c", name + ".c", "-o", name + ".o"), src) for name, args in objects.items()]))
+    if not (ok and b.run(b.cc(*flags, *tlsinc, "nbt_cryptotest.c", *[name + ".o" for name in objects], tlslibs[-1],
+                              "-o", (b.out / "nbt_cryptotest").as_posix()), src)):
+        b.say("SKIPPED: nbt_cryptotest did not compile (see build.log)")
 
 
 def wifi(b, tlsinc, tlslibs):
@@ -562,8 +579,11 @@ def compile_all(b, work, out, hmi_libs):
         aa_wifi_defs = ["-DNBT_AA_WIFI"]
     b.must(b.cc("-Wall", "-Wextra", "-DNBT_AA_TLS_HANDSHAKE", "-DNBT_AA_CAPTURE", *aa_wifi_defs, "-c", "oneplus_aoa.c",
                 "-o", (w / "oneplus_aoa.o").as_posix()), a)
+    # the route simulation's drive for the phone: nbt_carplay's player
+    b.must(b.cc("-O2", "-Wall", "-Wextra", "-Wc,-std=gnu99", "-c", (w / "src/carplay/cp_replay.c").as_posix(),
+                "-o", (w / "aa_cp_replay.o").as_posix()), a)
     b.must(b.cxx(*aainc, "aa_video_capture.cpp", "aa_media_out.cpp", "aa_mic.cpp", "tls_usb_probe.cpp",
-                 (w / "oneplus_aoa.o").as_posix(), (w / "core/aa_cryptor.o").as_posix(),
+                 (w / "oneplus_aoa.o").as_posix(), (w / "aa_cp_replay.o").as_posix(), (w / "core/aa_cryptor.o").as_posix(),
                  (w / "libnbt_aa_core.a").as_posix(), *aa_wifi_objs, *tlslibs, "-lsocket", "-lm", "-lusbdi",
                  "-o", o("oneplus_native")), a)
 
@@ -655,6 +675,9 @@ def compile_all(b, work, out, hmi_libs):
 
     b.section("nbt_keygen (CarPlay's pairing keys, made ahead)")
     keygen(b, tlsinc, tlslibs)
+
+    b.section("nbt_cryptotest (test: how fast the processor decrypts Android Auto; docs/WORKFLOW.md)")
+    cryptotest(b, tlsinc, tlslibs)
 
     b.section("nbt_carplay (CarPlay: lwIP, Monocypher, Mbed TLS, libopus, FAAD2; docs/CARPLAY.md)")
     if not all((w / d).is_dir() for d in ("lwip/src", "monocypher/src", "opus/celt", "faad2/libfaad")):

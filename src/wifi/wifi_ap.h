@@ -18,12 +18,15 @@ struct ap_cfg {
     int ht_40;                  /* 40 MHz HT40+ (ch 36+40) on 2x2 RTL8812BU */
     int ht_2ss;                 /* 2 spatial streams (MCS 0..15) on 2x2 RTL8812BU */
     int ampdu_rx;               /* 1: accept RX ADDBA (Block Ack + 32-slot reorder buffer) on QoS TIDs 0..7 */
+    int handover;               /* 1: an unused station gives its place to one that keeps asking (AP_HANDOVER_*) */
+    int hw_pair;                /* 1: sta.hw_ccmp is for the station's own key alone, and is watched (AP_HW_*) */
 };
 
 enum { AP_JOINED = 1,     /* associated (WPA2 starts) */
        AP_CONNECTED,      /* the 4-way handshake is done: data flows */
        AP_LEFT,           /* disassociated / deauthenticated / timed out: reason in the event */
-       AP_BEACON_CHANGED  /* the beacon changed (TIM): push ap_beacon() into the chip again */
+       AP_BEACON_CHANGED, /* the beacon changed (TIM): push ap_beacon() into the chip again */
+       AP_HW_OFF          /* cfg.hw_pair: the chip's CCMP is not used any more (hw_ccmp is 0 by now): AP_HW_* in the event */
 };
 
 /* the frame's rate for the chip (RTWN_RIDX_*: 4 = OFDM 6 Mbit/s, 11 = OFDM 54, 12 + n = HT MCS n) */
@@ -76,7 +79,9 @@ struct ap_sta {
     unsigned char mac[6];
     unsigned aid;
     int qos, ht, sgi20, ht40, sgi40, ht2ss;  /* WMM, HT capabilities, 40 MHz, 2x2 MIMO */
-    int hw_ccmp;                     /* 1: hardware SEC_CAM holds PTK/GTK; TX uses ccmp_header() */
+    int hw_ccmp;                     /* 1: hardware SEC_CAM holds PTK/GTK (cfg.hw_pair: PTK); TX uses ccmp_header() */
+    int hw_ok;                       /* cfg.hw_pair: the last protected frame was decrypted by the chip */
+    unsigned hw_failed;              /* cfg.hw_pair: protected frames in a row that were not */
     unsigned char rsn_ie[64];        /* the station's RSN element (association request), for message 2 */
     unsigned rsn_ie_n;
     unsigned char anonce[32], snonce[32];
@@ -85,6 +90,8 @@ struct ap_sta {
     int msg;                         /* 1: M1 sent (waiting for M2), 3: M3 sent (waiting for M4) */
     int tries;
     long long sent_ms, last_rx_ms, assoc_ms;
+    long long connected_ms;          /* the handshake was done */
+    long long tcp_in_ms, tcp_out_ms; /* the last TCP segment of an open stream: data from it; any from us. 0: none */
     unsigned long long tx_pn;
     unsigned long long rx_pn[17];    /* the last PN received per TID (0..15) and for frames without QoS (16) */
     unsigned rx_pn_valid;            /* a bit per rx_pn entry */
@@ -101,6 +108,48 @@ struct ap_sta {
     unsigned long long rx_pn_max, rx_missed;   /* the highest PN taken; PNs below it not taken (lost on the way) */
     unsigned long long ba_reordered, ba_dups, ba_flushed;
     unsigned long long hw_rx_frames, hw_tx_frames;
+    /* cfg.hw_pair: of hw_rx_frames those taken (no replay); decrypted / encrypted by us; not decrypted by the chip */
+    unsigned long long hw_rx_taken, sw_rx_frames, sw_tx_frames, hw_rx_failed;
+};
+
+/* cfg.hw_pair (RTL8821AU, wifi.hwcrypto): the chip has the station's key and does CCMP for its unicast frames; group frames
+ * are done here, handshake frames go unencrypted as ever. The caller sets sta.hw_ccmp in AP_CONNECTED once the key is in
+ * the chip.
+ * - In: a frame the chip calls decrypted is taken as such only if it reads like one (LLC / SNAP); any other is decrypted
+ *   here, so none is lost. Packet numbers are checked here either way.
+ * - Out: a frame is left to the chip (ap.tx_hw while io.send runs) only while the last frame that came from the station was
+ *   decrypted by it: then the key is there and right. What waits for a dozing station is encrypted here: it may go out
+ *   when the chip has no key any more.
+ * - The way back: no frame decrypted by the chip within AP_HW_PROOF_MS after the handshake, or more than AP_HW_FAILS in a row
+ *   that were not: CCMP is done here from then on, the connection stays (AP_HW_OFF). */
+#define AP_HW_PROOF_MS 8000
+#define AP_HW_FAILS 50
+enum { AP_HW_NO_PROOF = 1, AP_HW_FAILING };   /* AP_HW_OFF's arg */
+
+/* The one place (cfg.handover; off: a connected station keeps it until it leaves or is silent for AP_SILENCE_MS).
+ * A connected station is in use while TCP runs both ways: data from it and segments of an open stream from us. Every session
+ * has that at least every few seconds (Android Auto: the phone's ping each second; CarPlay: the picture's messages,
+ * /feedback), and both programs give one up after 20 s without at the latest. mDNS, DHCP, ARP and refused connections
+ * (a SYN, a RST) are not use: a phone that is merely on the network has those too.
+ * Another station gets the place when
+ *   - the one that has it was not in use for AP_HANDOVER_IDLE_MS, counted from its handshake at the earliest (an iPhone
+ *     that is being asked for CarPlay has 45 s to come, cp_iap2.c; a phone asked for Android Auto waits 90 s), and
+ *   - this one was refused before, its first refusal AP_HANDOVER_RETRY_MS ago or more, its last one not longer than
+ *     AP_HANDOVER_ASKING_MS ago (then its next try is a first one again): it keeps asking.
+ * The one that had to go is refused for AP_HANDOVER_AWAY_MS: it often comes back at once, and would push the new one out
+ * in the middle of its handshake. */
+#define AP_HANDOVER_IDLE_MS 45000
+#define AP_HANDOVER_RETRY_MS 2000    /* since its first refusal */
+#define AP_HANDOVER_ASKING_MS 180000 /* since its last one: Android Auto asks its phone again every 90 s */
+#define AP_HANDOVER_AWAY_MS 30000
+#define AP_REFUSED_SAY_MS 10000      /* the refusals of one station: a line at most this often */
+#define AP_REFUSED 4                 /* refused stations remembered */
+
+struct ap_refused {
+    unsigned char mac[6];
+    int used;
+    long long first_ms, last_ms, said_ms;
+    unsigned unsaid;                 /* refusals since said_ms */
 };
 
 struct ap {
@@ -112,7 +161,12 @@ struct ap {
     unsigned char rsn_ie[22];        /* ours */
     int five_ghz;
     struct ap_sta sta;               /* one station */
+    struct ap_refused refused[AP_REFUSED];
+    int away;                        /* away_mac had to give its place away at away_ms */
+    unsigned char away_mac[6];
+    long long away_ms;
     int tim_bit;                     /* the TIM in the beacon has the station's AID set */
+    int tx_hw;                       /* cfg.hw_pair: the frame io.send gets now is for the chip to encrypt */
     unsigned long long rx_mgmt, rx_data, rx_other;
 };
 
@@ -120,7 +174,7 @@ int ap_init(struct ap* ap, const struct ap_cfg* cfg, const struct ap_io* io);   
 void ap_free(struct ap* ap);                                                     /* frees BA reorder buffers */
 unsigned ap_beacon(struct ap* ap, unsigned char* out, unsigned size);            /* the beacon frame: its length */
 void ap_rx(struct ap* ap, const unsigned char* frame, unsigned n);               /* an 802.11 frame from the air */
-void ap_rx_ex(struct ap* ap, const unsigned char* frame, unsigned n, int hw_decrypted);
+void ap_rx_ex(struct ap* ap, const unsigned char* frame, unsigned n, int hw_decrypted);   /* 1: CCMP done by the chip */
 void ap_from_stack(struct ap* ap, const unsigned char* eth, unsigned n);         /* an Ethernet frame to send */
 void ap_ba_tick(struct ap* ap);   /* every 20 ms when BA is active: flush reorder gaps older than AP_BA_TIMEOUT_MS */
 void ap_tick(struct ap* ap);      /* every 100 ms or so: EAPOL retries, BA timeouts, the station's silence */

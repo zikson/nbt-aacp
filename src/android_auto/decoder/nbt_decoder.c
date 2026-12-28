@@ -84,6 +84,7 @@
 #include "nbt_hwdec.h"
 #include "nbt_panel_font.h"
 #include "nbt_boot_picture.h"
+#include "nbt_splash.h"
 #include "nbt_picture_stale.h"
 #include "nbt_screen_nav.h"
 #include "nbt_sn_readback.h"
@@ -258,13 +259,16 @@ static pthread_t g_notice_thread;
  * so from then on, and with a proven version always, every notice check in the decoder is this one flag */
 static volatile int g_notice_started;
 static int g_notice_ran;       /* the notice thread was started: car_close joins it */
+static volatile int g_splash_started;
+static int g_splash_ran;       /* the splash thread was started: car_close joins it */
+static int g_splash_enabled;   /* splash_wanted() as this program started */
 /* a new version was being checked as this program started (run(), before car_open): the only thing of the notice
  * looked at otherwise, so a proven version runs none of it, not even the window library lookups */
 static int g_notice_check;
-/* 1: locked (the notice thread runs); give it to ui_unlock */
+/* 1: locked (the notice or splash thread runs); give it to ui_unlock */
 static int ui_lock(void)
 {
-    if (!g_notice_started)
+    if (!g_notice_started && !g_splash_started)
         return 0;
     pthread_mutex_lock(&g_ui);
     return 1;
@@ -416,10 +420,10 @@ static int car_open(void)
         g_car.place = (wal_place_fn)dlsym(wal, "_ZN3wal15WalHmiInterface24setWindowPositionAndSizeEmmmmm");
         g_car.order = (wal_order_fn)dlsym(wal, "_ZN3wal15WalHmiInterface9setZOrderEPKNS0_12OrderTypeDefEm");
         g_car.visible = (wal_visible_fn)dlsym(wal, "_ZN3wal15WalHmiInterface10setVisibleEmb");
-        if (g_notice_check) {
+        if (g_notice_check || g_splash_enabled) {
             g_car.viewport = (wal_viewport_fn)dlsym(wal, "_ZN3wal15WalHmiInterface11setViewportEmmmmm");
             g_car.unview = (wal_unview_fn)dlsym(wal, "_ZN3wal15WalHmiInterface13resetViewportEm");
-            if (!g_car.viewport || !g_car.unview) {
+            if (g_notice_check && (!g_car.viewport || !g_car.unview)) {
                 g_car.viewport = 0;
                 say("window: no setViewport / resetViewport in libwal_nvidia.so: the notice only over the phone's "
                     "picture");
@@ -439,6 +443,7 @@ static int car_open(void)
 
 static void panel_open(void);
 static void panel_reset_for_reconfigure(void);
+static void splash_reset_for_reconfigure(void);
 static void sub_mixer(int w, int h, int buf_w, int out_h);
 static void vol_base(int muted, int type);
 static void display_pause(void);
@@ -582,16 +587,22 @@ static void car_release(int streamed)
 static volatile int g_sub_live, g_sub_failed;
 
 static pthread_t g_display;
+static pthread_t g_splash_thread;
 static int g_display_started;
 static void sn_hw_drain(void);
 static int sn_readback_active(void);
 static void sn_rb_trigger_fallback(const char* why);
 
-/* before the program ends: the notice and display threads stopped, the window hidden, the stream closed */
+/* before the program ends: the notice, splash and display threads stopped, the window hidden, the stream closed */
 static void car_close(void)
 {
     g_quit = 1;
     const int notice = g_notice_ran;
+    const int splash = g_splash_ran;
+    if (splash) {
+        pthread_join(g_splash_thread, 0);
+        g_splash_started = g_splash_ran = 0;
+    }
     if (notice) {   /* it looks at g_quit at least every 250 ms */
         pthread_join(g_notice_thread, 0);
         g_notice_started = g_notice_ran = 0;
@@ -1228,6 +1239,7 @@ static struct {
     int vol_in;   /* the volume popup is in the frame */
     int fps_in;   /* the frame rate overlay is in the frame */
     int notice_in;/* the stability notice is in the frame */
+    int splash_in;/* the OEM connecting splash screen owns the frame */
     int live;     /* the frame is in the mixer (uploaded, not aborted) */
     int upload;   /* the frame changed */
 } g_sub;
@@ -1243,9 +1255,46 @@ static struct {
     int disp_fill;     /* pill: smoothly eased bar fill in pixels (x16 fixed-point) */
     long long read_at; /* the file is read at most every VOL_POLL_MS */
     int off;           /* decoder.novolume */
-    int pill;          /* decoder.volpill: compact CarPlay-style top pill with slide/fade animation */
+    int pill;          /* decoder.volpill: compact CarPlay-style top pill with slide/fade animation (the look: vol_look) */
     unsigned shown;    /* how many times, for the log */
 } g_vol = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+static int g_carplay = 1;   /* the last phone known (layout_poll): until one is, CarPlay (the wider) */
+
+/* the volume popup in Android Auto's look (Sound > "Show volume changes": Compact, in an Android Auto
+ * session, nbt_volume_aa.h): the panel, its grey and the white as the compact pill's (VOL_DARK, VOL_LIGHT, VOL_PALE),
+ * its own light blue and blue-grey in VOL_CREAM and VOL_TRACK while it is on. VOL_EDGE is not used by it: the frame
+ * rate box's text is drawn in VOL_LIGHT, VOL_EDGE and VOL_PALE, so that text keeps the pill's colours; VOL_TRACK is
+ * also the stability notice's corners (and the frame rate box's while the notice is up), a dark blue-grey either way.
+ * Its soft shadow has no entry of its own either: it is drawn in VOL_DARK, in the light colours in VOL_PALE (the
+ * near-black of each), at alphas 1..5.
+ * In the car's day (g_vol_day) the look is drawn in its light colours: no entry is free (0 the notice's text, 1..9 the
+ * box, 10..15 these), so while it is in the picture it gives VOL_DARK, VOL_TRACK, VOL_CREAM and VOL_PALE its light
+ * colours, and they are the dark look's again as soon as it is gone (vol_light_sync). */
+#define VAA_PANEL VOL_DARK
+#define VAA_GREY VOL_LIGHT
+#define VAA_ACTIVE VOL_CREAM
+#define VAA_TRACK VOL_TRACK
+#define VAA_WHITE VOL_PALE
+#include "nbt_volume_aa.h"
+#include "../night_mode.h"
+
+/* g_vol_day: Android Auto's look shows this time in the car's day (vol_day, read as it comes into the picture);
+ * g_vol_light: the palette has the look's light colours (vol_light_sync) */
+static int g_vol_day, g_vol_light;
+
+/* The look the volume popup is drawn in, from "Show volume changes" (decoder.volpill: its entry Compact) and the
+ * phone's kind (g_carplay, layout_poll): the stock popup (Regular), the compact top pill (Compact with CarPlay,
+ * or no phone known yet) or Android Auto's look (an Android Auto session). The last two share the top pill's life
+ * cycle (vol_policy: slide in, hold, slide out, a step while it leaves brings it back). Every place, size, drawing
+ * and erasing of the popup goes by vol_look(); a change of it takes the popup out and uploads the palette anew
+ * (vol_look_changed). */
+enum { VOL_LOOK_STOCK, VOL_LOOK_PILL, VOL_LOOK_AA };
+static int vol_look_for(int pill, int carplay)
+{
+    return !pill ? VOL_LOOK_STOCK : carplay ? VOL_LOOK_PILL : VOL_LOOK_AA;
+}
+static int vol_look(void) { return vol_look_for(g_vol.pill, g_carplay); }
 
 /* the frame rate overlay's state (fps_policy) */
 enum { FPS_W = 232, FPS_H = 34, FPS_X = 12, FPS_Y = 12, FPS_RADIUS = 8 };
@@ -1431,6 +1480,7 @@ static void panel_geometry(void)
 
 static void panel_reset_for_reconfigure(void)
 {
+    splash_reset_for_reconfigure();
     if (g_sub.live) {
         const int nvl = nv_lock();
         const int r = ((nv_sub_abort_fn)nv_method(g_car.nv, NV_SUB_ABORT))(g_car.nv, g_car.stream);
@@ -1454,9 +1504,16 @@ static void sub_palette_make(uint8_t palette[48])
     for (int k = 0; k < SUB_BOX_STEPS; ++k)
         sub_ycrcb(g_bg_r + (fg - g_bg_r) * k / n, g_bg_g + (fg - g_bg_g) * k / n, g_bg_b + (fg - g_bg_b) * k / n,
                   palette + 3 * (SUB_BOX_FIRST + k));
-    const unsigned char (*const vrgb)[3] = g_vol.pill ? g_vol_pill_rgb : g_vol_rgb;
-    for (int k = 0; k < 6; ++k)
-        sub_ycrcb(vrgb[k][0], vrgb[k][1], vrgb[k][2], palette + 3 * (VOL_DARK + k));
+    const int look = vol_look();
+    const unsigned char (*const vrgb)[3] = look != VOL_LOOK_STOCK ? g_vol_pill_rgb : g_vol_rgb;
+    for (int k = 0; k < 6; ++k) {
+        const unsigned char* const own = look == VOL_LOOK_AA ? vaa_colour(VOL_DARK + k, g_vol_light) : 0;
+        if (own)   /* Android Auto's look's own colours: the screen shows these entries with red and blue swapped
+                    * (sub_ycrcb), so they are fed B, G, R, as the notice's text, and reach it as meant */
+            sub_ycrcb(own[2], own[1], own[0], palette + 3 * (VOL_DARK + k));
+        else
+            sub_ycrcb(vrgb[k][0], vrgb[k][1], vrgb[k][2], palette + 3 * (VOL_DARK + k));
+    }
     if (g_notice_colour) {   /* OnSubPicturePalette writes [R, G, B, 0xff] from (Y, Cr, Cb) without clamping, while
                               * NVVAOutputSurfacePutBitsIndexed reads little-endian 0xAARRGGBB ([B, G, R, A]). Swap
                               * R and B on input so the output stays in 0-255 (swapping Cr/Cb after sub_ycrcb wrapped
@@ -1563,7 +1620,7 @@ static void sub_commit(void)
     if (!g_sub.upload)
         return;
     g_sub.upload = 0;
-    if (!g_sub.box_in && !g_sub.vol_in && !g_sub.fps_in && !g_sub.notice_in) {
+    if (!g_sub.box_in && !g_sub.vol_in && !g_sub.fps_in && !g_sub.notice_in && !g_sub.splash_in) {
         if (g_sub.live) {
             g_sub.live = g_sub_live = 0;
             const int nvl = nv_lock();
@@ -1631,7 +1688,8 @@ static void box_take(void)
  * By hand: echo "1 12 40 0 1" > /fs/ram3/nbt-aa-volume
  * The first line read is only the starting point. Shown for VOL_SHOW_MS after the last change (the stock timing is
  * not measured), only while Android Auto's window is shown (otherwise iDrive's own popup is on screen).
- * decoder.novolume (file in the package): never shown. */
+ * decoder.novolume (file in the package): never shown. decoder.volpill: the top pill instead, in a CarPlay session
+ * the compact one, in an Android Auto session Android Auto's look (vol_look). */
 #define VOL_FILE "/fs/ram3/nbt-aa-volume"
 enum { VOL_W = 540, VOL_H = 84, VOL_SHOW_MS = 3000, VOL_POLL_MS = 50 };
 enum { VOL_ICON_X = 48, VOL_ICON_W = 22, VOL_ICON_H = 26 };
@@ -1670,16 +1728,57 @@ static void vol_text(const char* t, int x, int top)
 
 /* Opt-in compact CarPlay-style top pill (decoder.volpill): 376 x 48, full-radius pill centred across the non-dock
  * area at y = 14, sliding down with cubic ease-out + fade-in and sliding back up on dismiss. Reuses the same static
- * pixel buffers as the stock 540 x 84 popup (376 x 48 < 540 x 84). */
+ * pixel buffers as the stock 540 x 84 popup (376 x 48 < 540 x 84). Android Auto's look (VAA_W x VAA_H, 344 x 56; with
+ * its shadow around it VAA_OUT_W x VAA_OUT_H, 352 x 64, also < 540 x 84) takes the same life cycle and buffers, at the
+ * same height (VAA_TOP) and centred VAA_SHIFT px from the pill's centre toward the bar wherever the columns beside the
+ * bar are at least 376 wide (vaa_place's centring is the pill's vol_x). */
 enum { PILL_W = 376, PILL_H = 48, PILL_RADIUS = 24, PILL_ALPHA = 13 };
 enum { PILL_SHOW_MS = 1800, PILL_IN_MS = 180, PILL_OUT_MS = 220 };
 enum { PILL_Y_TARGET = 14, PILL_Y_START = -24, PILL_Y_END = -18 };
 enum { PILL_ICON_X = 20, PILL_ICON_W = 24, PILL_ICON_H = 24 };
 enum { PILL_BAR_X = 56, PILL_BAR_W = 228, PILL_BAR_H = 10, PILL_BAR_Y = (PILL_H - PILL_BAR_H) / 2, PILL_BAR_R = 5 };
 enum { PILL_TEXT_RIGHT = PILL_W - 18, PILL_TEXT_TOP = (PILL_H - PANEL_FONT_HEIGHT) / 2 + 1 };
+/* gcc 4.4 has no _Static_assert: an array of size -1 instead */
+typedef char vaa_fits_vol_buffers[VAA_OUT_W * VAA_OUT_H <= VOL_W * VOL_H ? 1 : -1];
 
-static int vol_w(void) { return g_vol.pill ? PILL_W : VOL_W; }
-static int vol_h(void) { return g_vol.pill ? PILL_H : VOL_H; }
+/* Android Auto's look's place now (vol_look VOL_LOOK_AA, nbt_volume_aa.h): at the top, centred in the columns beside
+ * the phone's navigation bar as the pill is, VAA_W wide (narrower where they leave less room); 0, and g all 0, when
+ * they leave too little (the popup then drawn nowhere, an empty rectangle). At VAA_TOP, the pill's PILL_Y_TARGET. The
+ * shadow around it stays in those columns too (vaa_cut). */
+static int vaa_place(struct vaa_geom* g)
+{
+    const int lo = g_lay.right ? 0 : g_lay.bar, hi = g_lay.right ? g_sub.fw - g_lay.bar : g_sub.fw;
+    if (!vaa_layout(g_sub.fw, g_sub.fh, lo, hi, g))
+        return 0;
+    /* VAA_SHIFT toward the bar's side, never under the bar or out of the picture */
+    const int first = lo > 0 ? lo : 0, last = (hi < g_sub.fw ? hi : g_sub.fw) - g->w;
+    const int x = g->x + (g_lay.right ? VAA_SHIFT : -VAA_SHIFT);
+    g->x = x < first ? first : x > last ? last : x;
+    g->light = g_vol_day;
+    vaa_cut(g, lo, hi);
+    return 1;
+}
+
+/* the popup's size in the look in use (Android Auto's look: the pill's, its shadow not counted; vol_rect) */
+static int vol_w(void)
+{
+    const int look = vol_look();
+    struct vaa_geom g;
+    if (look != VOL_LOOK_AA)
+        return look == VOL_LOOK_PILL ? PILL_W : VOL_W;
+    vaa_place(&g);
+    return g.w;
+}
+
+static int vol_h(void)
+{
+    const int look = vol_look();
+    struct vaa_geom g;
+    if (look != VOL_LOOK_AA)
+        return look == VOL_LOOK_PILL ? PILL_H : VOL_H;
+    vaa_place(&g);
+    return g.h;
+}
 
 static int pill_text_width(const char* t)
 {
@@ -1689,10 +1788,17 @@ static int pill_text_width(const char* t)
     return w;
 }
 
-/* Centred: stock at 2/3 height (clear of navbar), pill at top centred across the non-dock area. */
+/* Centred: stock at 2/3 height (clear of navbar), pill at top centred across the non-dock area, Android Auto's look
+ * likewise (vaa_place). */
 static int vol_x(void)
 {
-    if (g_vol.pill) {
+    const int look = vol_look();
+    if (look == VOL_LOOK_AA) {
+        struct vaa_geom g;
+        vaa_place(&g);
+        return g.x;
+    }
+    if (look == VOL_LOOK_PILL) {
         const int avail = g_sub.fw - g_lay.bar;
         const int base = g_lay.right ? 0 : g_lay.bar;
         int x = base + (avail - PILL_W) / 2;
@@ -1712,7 +1818,31 @@ static int vol_x(void)
 
 static int vol_y(void)
 {
-    return g_vol.pill ? PILL_Y_TARGET : g_sub.fh * 2 / 3 - VOL_H / 2;
+    const int look = vol_look();
+    return look == VOL_LOOK_AA ? VAA_TOP : look == VOL_LOOK_PILL ? PILL_Y_TARGET : g_sub.fh * 2 / 3 - VOL_H / 2;
+}
+
+/* the rectangle of g_vol_px in the frame with the popup's top at y: the popup's own, in Android Auto's look with its
+ * shadow's reach around the pill */
+struct vol_rect {
+    int x, y, w, h;
+};
+static struct vol_rect vol_rect(int y)
+{
+    struct vol_rect r;
+    struct vaa_geom g;
+    if (vol_look() == VOL_LOOK_AA && vaa_place(&g)) {
+        r.x = g.x - VAA_PAD_LEFT;
+        r.y = y - VAA_PAD_TOP;
+        r.w = vaa_out_w(&g);
+        r.h = vaa_out_h(&g);
+        return r;
+    }
+    r.x = vol_x();
+    r.y = y;
+    r.w = vol_w();
+    r.h = vol_h();
+    return r;
 }
 
 /* squared distance of the point from the segment a-b */
@@ -1760,7 +1890,8 @@ static int vol_cover(int col, int row, double inset)
 }
 
 /* the popup without its fill (alpha << 4 | index): only when the speaker or the name changes; the corners, outline,
- * speaker and name take some 20 ms on the car's processor, too long for every step (user 2026-11-27: laggy) */
+ * speaker and name take some 20 ms on the car's processor, too long for every step (user 2026-11-27: laggy);
+ * g_vol_base_pill: the look it holds (vol_look) */
 static uint8_t g_vol_base[VOL_W * VOL_H];
 static int g_vol_base_muted = -1, g_vol_base_type = -1, g_vol_base_pill = -1, g_vol_base_wave = -1;
 
@@ -1940,9 +2071,67 @@ static void pill_draw(int fill_px, int pct, int muted, int type)
     }
 }
 
+/* Android Auto's look (vol_look VOL_LOOK_AA) at its place now (vaa_place), its handle at column hx of the track, into
+ * g_vol_px (rows of vaa_out_w; VAA_OUT_W x VAA_OUT_H fits the stock popup's buffers): the base into g_vol_base only
+ * when its width, the icon, its colours, the shadow's cut columns or the look changed (g_vol_base_pill VOL_LOOK_AA,
+ * g_vol_base_w, g_vol_base_light, g_vol_base_cut_left / _right), then the track */
+static int g_vol_base_w = -1, g_vol_base_light = -1, g_vol_base_cut_left = -1, g_vol_base_cut_right = -1;
+static void vaa_ready(const struct vaa_geom* g, int muted, int type)
+{
+    if (g_vol_base_pill == VOL_LOOK_AA && g->w == g_vol_base_w && muted == g_vol_base_muted &&
+        type == g_vol_base_type && g->light == g_vol_base_light && g->cut_left == g_vol_base_cut_left &&
+        g->cut_right == g_vol_base_cut_right)
+        return;
+    vaa_base(g, muted, type, g_vol_base);
+    g_vol_base_muted = muted;
+    g_vol_base_type = type;
+    g_vol_base_pill = VOL_LOOK_AA;
+    g_vol_base_wave = -1;
+    g_vol_base_w = g->w;
+    g_vol_base_light = g->light;
+    g_vol_base_cut_left = g->cut_left;
+    g_vol_base_cut_right = g->cut_right;
+}
+
+static void vaa_draw(int hx, int muted, int type)
+{
+    struct vaa_geom g;
+    vaa_place(&g);
+    vaa_ready(&g, muted, type);
+    memcpy(g_vol_px, g_vol_base, (size_t)vaa_out_w(&g) * vaa_out_h(&g));
+    vaa_bar_at(&g, hx, g_vol_px);
+}
+
+/* the top pill's fill in its bar's pixels (the compact pill) or the handle's column in the track (Android Auto's
+ * look) for level / max: where vol_policy's eased fill (g_vol.disp_fill) is going */
+static int vol_top_target(int level, int max, int muted)
+{
+    if (vol_look() == VOL_LOOK_AA) {
+        struct vaa_geom g;
+        return !muted && vaa_place(&g) ? vaa_handle(&g, level, max) : 0;
+    }
+    const int pct = muted ? 0 : vol_pct(level, max);
+    return (pct * PILL_BAR_W + 50) / 100;
+}
+
+/* the top pill (compact or Android Auto's look) with the fill at fill into g_vol_px */
+static void vol_top_draw(int fill, int pct, int muted, int type)
+{
+    if (vol_look() == VOL_LOOK_AA)
+        vaa_draw(fill, muted, type);
+    else
+        pill_draw(fill, pct, muted, type);
+}
+
 static void vol_base(int muted, int type)
 {
-    if (g_vol.pill) {
+    if (vol_look() == VOL_LOOK_AA) {
+        struct vaa_geom g;
+        vaa_place(&g);
+        vaa_ready(&g, muted, type);
+        return;
+    }
+    if (vol_look() == VOL_LOOK_PILL) {
         pill_base(muted, type, muted ? 0 : 2);
         return;
     }
@@ -2023,6 +2212,57 @@ static void vol_restore(int x, int y, int w, int h, const uint8_t* src)
     const int bottom = y + h < g_vol.drawn_y + g_vol.drawn_h ? y + h : g_vol.drawn_y + g_vol.drawn_h;
     for (int row = top; right > left && row < bottom; ++row)
         sub_put(left, row, right - left, 1, src + (row - y) * w + (left - x));
+}
+
+/* the whole palette (sub_palette_make) to the car's subpicture, when there is one */
+static void vol_palette_send(void)
+{
+    if (g_car.nv && g_car.stream) {
+        uint8_t palette[48];
+        sub_palette_make(palette);
+        const int nvl = nv_lock();
+        ((nv_sub_palette_fn)nv_method(g_car.nv, NV_SUB_PALETTE))(g_car.nv, g_car.stream, palette);
+        nv_unlock(nvl);
+    }
+}
+
+static const char* night_text(const char* path, char* b, size_t size)   /* 0: no file, or nothing in it */
+{
+    const int fd = open(path, O_RDONLY);
+    ssize_t n;
+    if (fd < 0)
+        return 0;
+    n = read(fd, b, size - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    b[n] = 0;
+    return b;
+}
+
+/* Android Auto's look in its light colours this time? The car's day or night as the session tells the phone
+ * (night_mode.h, aa_video_capture.cpp car_night: "Suggested Appearance", else the car's signal or the headlights), read
+ * here as the look comes into the picture: only a definite day; night, no answer or no file the dark colours, as before.
+ * It follows what the car tells the phone, not what the phone shows (the phone's own setting may keep its map dark or light). */
+static int vol_day(void)
+{
+    char s[96], b[96];
+    const char* const scheme = night_text(NBT_NIGHT_SCHEME_FILE, s, sizeof(s));
+    int r = nbt_night_mode(scheme, nbt_night_by_car(scheme) ? night_text(NBT_NIGHT_CAR_FILE, b, sizeof(b)) : 0, 0, 0);
+    if (r < 0)   /* the scheme and the car's signal did not decide */
+        r = nbt_night_mode(scheme, 0, night_text(NBT_NIGHT_LIGHTS_FILE, b, sizeof(b)), 0);
+    return r == 0;
+}
+
+/* once a round, before the picture's upload (panel_policy): the palette has the look's light colours while it is in
+ * the picture in them, the dark look's otherwise (the other overlays then as without the light colours) */
+static void vol_light_sync(void)
+{
+    const int light = g_sub.vol_in && g_vol_day && vol_look() == VOL_LOOK_AA;
+    if (light == g_vol_light)
+        return;
+    g_vol_light = light;
+    vol_palette_send();
 }
 
 static void vol_wipe(void)
@@ -2138,10 +2378,11 @@ static void vol_policy(long long now)
             if (!first && g_win.shown == 1) {
                 if (g_vol.shown++ < 20)
                     say("volume: %d of %d%s", level, max, muted ? ", muted" : "");
-                if (g_vol.pill) {
+                if (vol_look() != VOL_LOOK_STOCK) {   /* the top pill's life cycle: the compact pill, Android Auto's */
                     const int pct = muted ? 0 : vol_pct(level, max);
-                    const int target_fill = (pct * PILL_BAR_W + 50) / 100;
+                    const int target_fill = vol_top_target(level, max, muted);
                     if (g_vol.fade == 0) {
+                        g_vol_day = vol_look() == VOL_LOOK_AA && vol_day();   /* its colours, this time */
                         g_vol.disp_fill = target_fill * 16;
                         g_vol.fade = 1;
                         g_vol.until = now;
@@ -2158,13 +2399,13 @@ static void vol_policy(long long now)
                     g_vol.max = max;
                     g_vol.muted = muted;
                     g_vol.type = type;
-                    pill_draw(g_vol.disp_fill >> 4, pct, muted, type);
+                    vol_top_draw(g_vol.disp_fill >> 4, pct, muted, type);
                     dirty = 1;
                 } else {
                     if (!g_sub.vol_in || g_vol.fade || level != g_vol.level || max != g_vol.max ||
                         muted != g_vol.muted || type != g_vol.type) {
                         vol_draw(level, max, muted, type);
-                        vol_put_rect(vol_x(), vol_y(), VOL_W, VOL_H, g_vol_px, 15);
+                        vol_put_rect(vol_x(), vol_y(), vol_w(), vol_h(), g_vol_px, 15);
                         if (g_notice_started)
                             notice_on_top();
                     }
@@ -2178,11 +2419,11 @@ static void vol_policy(long long now)
             }
         }
     }
-    if (g_vol.pill) {
+    if (vol_look() != VOL_LOOK_STOCK) {
         if (g_vol.fade == 0)
             return;
         const int pct = g_vol.muted ? 0 : vol_pct(g_vol.level, g_vol.max);
-        const int target16 = ((pct * PILL_BAR_W + 50) / 100) * 16;
+        const int target16 = vol_top_target(g_vol.level, g_vol.max, g_vol.muted) * 16;
         if (g_vol.disp_fill != target16) {
             const int diff = target16 - g_vol.disp_fill;
             int step = (diff * 3) / 8;
@@ -2193,11 +2434,12 @@ static void vol_policy(long long now)
             if (abs(target16 - g_vol.disp_fill) <= 4)
                 g_vol.disp_fill = target16;
             if ((g_vol.disp_fill >> 4) != prev_px) {
-                pill_draw(g_vol.disp_fill >> 4, pct, g_vol.muted, g_vol.type);
+                vol_top_draw(g_vol.disp_fill >> 4, pct, g_vol.muted, g_vol.type);
                 dirty = 1;
             }
         }
-        int y = PILL_Y_TARGET, alpha15 = 15;
+        const int top = vol_y();   /* PILL_Y_TARGET; Android Auto's look's VAA_TOP */
+        int y = top, alpha15 = 15;
         if (g_vol.fade == 1) {
             const long long dt = now - g_vol.until;
             if (dt >= PILL_IN_MS) {
@@ -2207,7 +2449,7 @@ static void vol_policy(long long now)
                 const double t = dt <= 0 ? 0.0 : (double)dt / PILL_IN_MS;
                 const double u = 1.0 - t;
                 const double e = 1.0 - u * u * u;
-                y = PILL_Y_START + (int)((PILL_Y_TARGET - PILL_Y_START) * e + 0.5);
+                y = PILL_Y_START + (int)((top - PILL_Y_START) * e + 0.5);
                 alpha15 = (int)(e * 15.0 + 0.5);
                 if (alpha15 < 1)
                     alpha15 = 1;
@@ -2228,7 +2470,7 @@ static void vol_policy(long long now)
             }
             const double t = dt <= 0 ? 0.0 : (double)dt / PILL_OUT_MS;
             const double e = t * t * t;
-            y = PILL_Y_TARGET + (int)((PILL_Y_END - PILL_Y_TARGET) * e + 0.5);
+            y = top + (int)((PILL_Y_END - top) * e + 0.5);
             alpha15 = (int)((1.0 - e) * 15.0 + 0.5);
             if (alpha15 <= 0) {
                 vol_clear();
@@ -2237,8 +2479,9 @@ static void vol_policy(long long now)
                 return;
             }
         }
-        if (dirty || !g_sub.vol_in || y != g_vol.drawn_y || vol_x() != g_vol.drawn_x || alpha15 != g_vol.last_alpha) {
-            vol_put_rect(vol_x(), y, PILL_W, PILL_H, g_vol_px, alpha15);
+        const struct vol_rect r = vol_rect(y);
+        if (dirty || !g_sub.vol_in || r.y != g_vol.drawn_y || r.x != g_vol.drawn_x || alpha15 != g_vol.last_alpha) {
+            vol_put_rect(r.x, r.y, r.w, r.h, g_vol_px, alpha15);
             if (g_notice_started)
                 notice_on_top();
         }
@@ -2253,12 +2496,12 @@ static void vol_policy(long long now)
         if (step != g_vol.fade && step < VOL_FADE_STEPS) {
             g_vol.fade = step;
             const int keep = VOL_FADE_STEPS - step;
-            for (int i = 0; i < VOL_W * VOL_H; ++i) {
+            for (int i = 0; i < g_vol.drawn_w * g_vol.drawn_h; ++i) {   /* the drawn rectangle: VOL_W x VOL_H */
                 const int a = (g_vol_px[i] >> 4) * keep / VOL_FADE_STEPS;
                 g_vol_faded[i] = a ? (uint8_t)(a << 4 | (g_vol_px[i] & 15)) : 0;
             }
             vol_wipe();
-            vol_blit(g_vol.drawn_x, g_vol.drawn_y, VOL_W, VOL_H, g_vol_faded);
+            vol_blit(g_vol.drawn_x, g_vol.drawn_y, g_vol.drawn_w, g_vol.drawn_h, g_vol_faded);
             g_sub.vol_in = 1;
             g_vol.last_alpha = 15 * keep / VOL_FADE_STEPS;
             if (g_notice_started)
@@ -2391,7 +2634,21 @@ static int side_of(const char* path)
     return !strncmp(b, "right", 5) ? 1 : !strncmp(b, "left", 4) ? 0 : -1;
 }
 
-static int g_carplay = 1;   /* the last phone known (layout_poll): until one is, CarPlay (the wider) */
+/* the volume popup's look (vol_look) changed, with the setting (settings_poll) or, with Compact, the
+ * phone's kind (layout_poll): out of the picture at its old place and size, the palette anew (Android Auto's look has
+ * two colours of its own), the base ready again */
+static void vol_look_changed(void)
+{
+    if (g_sub.vol_in)
+        vol_clear();
+    const int look = vol_look();
+    say("volume popup style: %s",
+        look == VOL_LOOK_AA ? "Android Auto's look" : look == VOL_LOOK_PILL ? "top pill" : "stock");
+    g_vol_light = 0;   /* out of the picture: not in its light colours (vol_light_sync) */
+    vol_palette_send();
+    if (!g_vol.off)
+        vol_base(0, 1);
+}
 
 /* once a second (settings_poll): the overlays' layout (g_lay) from the driving side, the phone (CarPlay / Android Auto)
  * and "Alternative overlay position"; on a change, what is in the picture moves at once */
@@ -2415,10 +2672,14 @@ static void layout_poll(void)
         text[n > 0 ? n : 0] = 0;
         close(fd);
     }
+    const int look = vol_look();
     if (strstr(text, "kind=carplay"))
         g_carplay = 1;
     else if (strstr(text, "kind=android"))
         g_carplay = 0;
+    if (vol_look() != look)   /* "Compact" and another phone: the other look, before anything
+                               * below puts the popup back at a new place */
+        vol_look_changed();
     const int side = side_of("/fs/ram3/nbt-aa-drive-side");
     const int right = side == 1;
     const long wanted = g_carplay ? read_number(RT_DIR "/decoder.cpbar", CP_NAVBAR_W)
@@ -2428,7 +2689,8 @@ static void layout_poll(void)
     if (right == g_lay.right && bar == g_lay.bar && left == g_lay.left)
         return;
     /* out of the picture at the old places, back in at the new ones */
-    const int vol_in = g_sub.vol_in && (g_vol.pill ? g_vol.fade == 2 : !g_vol.fade), fps_in = g_sub.fps_in;
+    const int top = vol_look() != VOL_LOOK_STOCK;   /* the top pill's life cycle (compact or Android Auto's) */
+    const int vol_in = g_sub.vol_in && (top ? g_vol.fade == 2 : !g_vol.fade), fps_in = g_sub.fps_in;
     if (g_sub.vol_in)
         vol_clear();
     if (fps_in)
@@ -2440,9 +2702,12 @@ static void layout_poll(void)
     panel_geometry();
     g_sub.dirty = 1;   /* the box back at its new place (panel_policy) */
     if (vol_in) {
-        if (g_vol.pill)
+        if (top)
             g_vol.fade = 2;
-        vol_put_rect(vol_x(), vol_y(), vol_w(), vol_h(), g_vol_px, 15);
+        if (vol_look() == VOL_LOOK_AA)   /* drawn again at its new place's width (it may be narrower there) */
+            vaa_draw(g_vol.disp_fill >> 4, g_vol.muted, g_vol.type);
+        const struct vol_rect r = vol_rect(vol_y());
+        vol_put_rect(r.x, r.y, r.w, r.h, g_vol_px, 15);
     }
     if (fps_in)
         sub_put(fps_x(), fps_y(), FPS_W, FPS_H, g_fps_px);
@@ -3256,18 +3521,9 @@ static void settings_poll(long long now)
         }
     }
     const int vol_pill = access(RT_DIR "/decoder.volpill", F_OK) == 0;
-    if (vol_pill != g_vol.pill) {
-        if (g_sub.vol_in)
-            vol_clear();
+    if (vol_pill != g_vol.pill) {   /* the stock popup to a top pill or back: always another look */
         g_vol.pill = vol_pill;
-        say("volume popup style: %s", vol_pill ? "top pill" : "stock");
-        if (g_car.nv && g_car.stream) {
-            uint8_t palette[48];
-            sub_palette_make(palette);
-            ((nv_sub_palette_fn)nv_method(g_car.nv, NV_SUB_PALETTE))(g_car.nv, g_car.stream, palette);
-        }
-        if (!g_vol.off)
-            vol_base(0, 1);
+        vol_look_changed();
     }
     const int fps_on = access(RT_DIR "/decoder.showfps", F_OK) == 0;
     if (fps_on != g_fps.on) {
@@ -3286,7 +3542,7 @@ static void settings_poll(long long now)
  * vol_policy. One upload for both. */
 static void panel_policy(void)
 {
-    if (!g_panel.ok)
+    if (!g_panel.ok || g_sub.splash_in)
         return;
     if (g_sub_failed) {   /* the picture first: nothing more in it for the rest of this program */
         say("panel: VideoRenderFrame failed with the subpicture in the picture, box, volume and notice off");
@@ -3325,6 +3581,7 @@ static void panel_policy(void)
             notice_on_top();
     }
     vol_policy(now);
+    vol_light_sync();
     sub_commit();
 }
 
@@ -3357,13 +3614,230 @@ static void panel_policy(void)
  * ending it (15 s past the end of the check) is not shown. */
 enum { NOTICE_REPEAT_MS = 33 };   /* 30 a second: at 250 ms iDrive drew over the box (user 2026-12-11) */
 static int g_notice_window;   /* the display thread presents for the box alone; under g_box.lock */
+static int g_splash_window;   /* the display thread presents for the connecting splash screen; under g_box.lock */
 static int g_notice_kick;     /* the box changed: present now; under g_box.lock */
 static int g_boot_prime;      /* frames left to prime the KD stream before WAL touches window 1024; under g_box.lock */
 static int g_boot_priming;    /* priming already requested for this stream */
 static volatile int g_stream_primed;   /* WalServer has received at least one frame and created the type=2 window */
 static long long g_notice_refresh_at;   /* next WAL place/viewport/order/visible refresh while alone over iDrive */
 
+/* ---- OEM connecting splash screen state (nbt_splash.h) ---- */
+static struct {
+    int on;
+    int theme, platform, drive_mode;
+    char override_hex[24];
+    char step[160];
+    int progress, phase;
+    long long refresh_at;
+    long long anim_at;
+} g_splash = {0, -1, -1, -999, "", "", 0, 0, 0, 0};
+
 static int camera_coming(long long now);
+static int debug_interaction(long long now);
+
+static void splash_window(int on, int kick)
+{
+    pthread_mutex_lock(&g_box.lock);
+    g_splash_window = on;
+    if (kick)
+        g_notice_kick = 1;
+    pthread_cond_signal(&g_box.posted);
+    pthread_mutex_unlock(&g_box.lock);
+}
+
+static void splash_reset_for_reconfigure(void)
+{
+    if (!g_splash_enabled)
+        return;
+    splash_window(0, 0);
+    g_sub.splash_in = 0;
+    g_splash.on = 0;
+    g_splash.theme = -1;
+    g_splash.refresh_at = 0;
+}
+
+static void splash_palette_apply(int theme, int platform, int drive_mode, const char* override_hex)
+{
+    unsigned char rgb[16][3];
+    uint8_t palette[48];
+    splash_build_rgb(theme, platform, drive_mode, override_hex, rgb);
+    sub_ycrcb(0, 0, 0, palette);
+    for (int k = 1; k < 16; ++k)
+        sub_ycrcb(rgb[k][2], rgb[k][1], rgb[k][0], palette + 3 * k);   /* swap R/B for NVVA */
+    const int nvl = nv_lock();
+    ((nv_sub_palette_fn)nv_method(g_car.nv, NV_SUB_PALETTE))(g_car.nv, g_car.stream, palette);
+    nv_unlock(nvl);
+}
+
+static void splash_out(int to_phone)
+{
+    if (!g_splash.on && !g_sub.splash_in)
+        return;
+    splash_window(0, 0);
+    if (g_sub.splash_in) {
+        memset(g_sub.frame, 0, (size_t)g_sub.fw * g_sub.fh);
+        g_sub.splash_in = 0;
+        g_sub.upload = 1;
+        /* Restore standard subpicture palette (trip box, volume popup, notice) */
+        if (g_car.ready && g_panel.ok) {
+            uint8_t palette[48];
+            sub_palette_make(palette);
+            const int nvl = nv_lock();
+            ((nv_sub_palette_fn)nv_method(g_car.nv, NV_SUB_PALETTE))(g_car.nv, g_car.stream, palette);
+            nv_unlock(nvl);
+        }
+        sub_commit();
+    }
+    if (g_splash.on) {
+        g_splash.on = 0;
+        g_splash.refresh_at = 0;
+        if (!to_phone && !g_notice.on && g_car.ready && g_car.wal && g_car.visible)
+            g_car.visible(g_car.wal, g_car.window, 0);
+        say("splash: hidden%s", to_phone ? " (phone picture ready)" : "");
+    }
+    g_splash.theme = -1;
+}
+
+static int session_connecting_now(long long now)
+{
+    static long long read_at;
+    static int active;
+    if (now >= read_at) {
+        read_at = now + 200;
+        char st[256];
+        struct stat sb;
+        if (stat(STATE_FILE, &sb) != 0 || time(0) - sb.st_mtime > 8)
+            active = 0;
+        else if (splash_read_small(STATE_FILE, st, sizeof(st)))
+            active = (strstr(st, "state=connecting") != 0 || strstr(st, "state=starting_decoder") != 0 ||
+                      strstr(st, "state=running") != 0);
+        else
+            active = 0;
+    }
+    return active;
+}
+
+static void splash_apply(long long now)
+{
+    if (!g_splash_enabled || !g_car.ready || !g_panel.ok || !g_sub.frame)
+        return;
+    const int phone = g_win.last_picture != 0;
+    const int page = access(HIDDEN_FILE, F_OK) != 0;
+    const int camera = camera_coming(now) || g_bmw_video;
+    const int want = !phone && page && !camera && !debug_interaction(now) &&
+                     session_connecting_now(now) && g_notice.state == NOTICE_NONE && !g_notice.on && g_box.have &&
+                     g_car.wal && g_car.place && g_car.order && g_car.visible;
+    if (!want) {
+        if (g_splash.on || g_sub.splash_in)
+            splash_out(phone);
+        return;
+    }
+    if (!g_stream_primed) {
+        if (!g_boot_priming) {
+            g_boot_priming = 1;
+            pthread_mutex_lock(&g_box.lock);
+            g_boot_prime = BUFFERS;
+            pthread_cond_signal(&g_box.posted);
+            pthread_mutex_unlock(&g_box.lock);
+        }
+        return;
+    }
+
+    char state_txt[256], step_txt[160], dm_txt[64], hex_txt[24];
+    splash_read_small(SPLASH_STATE_FILE, state_txt, sizeof(state_txt));
+    splash_read_small(SPLASH_STEP_FILE, step_txt, sizeof(step_txt));
+    for (char* c = step_txt; *c; ++c)
+        if (*c == '\n' || *c == '\r') { *c = 0; break; }
+    if (strcmp(step_txt, "ready") == 0)
+        step_txt[0] = 0;
+    splash_read_small(SPLASH_DRIVEMODE_FILE, dm_txt, sizeof(dm_txt));
+    splash_read_small(RT_DIR "/decoder.splashcolor", hex_txt, sizeof(hex_txt));
+    for (char* c = hex_txt; *c; ++c)
+        if (*c == '\n' || *c == '\r') { *c = 0; break; }
+
+    const int theme = splash_detect_theme(RT_DIR);
+    const int platform = splash_detect_platform(state_txt, step_txt);
+    const int drive_mode = splash_parse_drivemode(dm_txt);
+    const int progress = splash_step_progress(step_txt);
+
+    const int retheme = (!g_sub.splash_in || theme != g_splash.theme || platform != g_splash.platform ||
+                         drive_mode != g_splash.drive_mode || strcmp(hex_txt, g_splash.override_hex) != 0);
+    const int restep = (retheme || strcmp(step_txt, g_splash.step) != 0);
+    const int reanim = (retheme || now >= g_splash.anim_at);
+
+    if (!retheme && !restep && !reanim && now < g_splash.refresh_at)
+        return;
+
+    if (retheme) {
+        splash_palette_apply(theme, platform, drive_mode, hex_txt);
+        g_splash.theme = theme;
+        g_splash.platform = platform;
+        g_splash.drive_mode = drive_mode;
+        snprintf(g_splash.override_hex, sizeof(g_splash.override_hex), "%s", hex_txt);
+        snprintf(g_splash.step, sizeof(g_splash.step), "%s", step_txt);
+        g_splash.progress = progress;
+        splash_draw_full(g_sub.frame, g_sub.fw, g_sub.fh, theme, platform, step_txt, progress, g_splash.phase);
+        g_sub.splash_in = 1;
+        g_sub.upload = 1;
+        g_splash.anim_at = now + 66;
+        sub_commit();
+    } else if (restep || reanim) {
+        if (restep) {
+            snprintf(g_splash.step, sizeof(g_splash.step), "%s", step_txt);
+            g_splash.progress = progress;
+            splash_draw_status(g_sub.frame, g_sub.fw, g_sub.fh, step_txt);
+        }
+        if (reanim) {
+            g_splash.phase = (g_splash.phase + 1) % 10000;
+            splash_draw_bar(g_sub.frame, g_sub.fw, g_sub.fh, progress, g_splash.phase);
+            g_splash.anim_at = now + 66;
+        }
+        g_sub.upload = 1;
+        sub_commit();
+    }
+
+    if (!g_splash.on || now >= g_splash.refresh_at) {
+        const struct { uint32_t id; uint16_t z, pad; } order = {(uint32_t)g_car.window, 64, 0};
+        if (!g_splash.on)
+            splash_window(1, 1);
+        g_car.place(g_car.wal, g_car.window, 0, 0, (unsigned long)g_opt.width, (unsigned long)g_opt.height);
+        if (g_car.unview)
+            g_car.unview(g_car.wal, g_car.window);
+        g_car.order(g_car.wal, &order, 1);
+        g_car.visible(g_car.wal, g_car.window, 1);
+        if (!g_splash.on)
+            say("splash: shown (%s, %s, mode=%d)",
+                theme == SPLASH_MINI ? "MINI" : theme == SPLASH_BMWI ? "BMWi" : theme == SPLASH_RR ? "RR" : "BMW",
+                platform == SPLASH_CARPLAY ? "CarPlay" : platform == SPLASH_ANDROID ? "Android Auto" : "generic",
+                drive_mode);
+        g_splash.on = 1;
+        g_splash.refresh_at = now + 1500;
+    } else if (retheme || restep || reanim) {
+        splash_window(1, 1);
+    }
+}
+
+/* "Connecting screen (test)" in iDrive's Developer Options: decoder.splash, off by default, looked at once, as this
+ * program starts. Without it nothing of the connecting screen runs and the stream comes with the first phone picture:
+ * for the screen it is set up as the program starts, whatever the camera does then */
+static int splash_wanted(void)
+{
+    return !g_opt.bench && g_opt.width == 1280 && g_opt.height == 480 && access(RT_DIR "/decoder.splash", F_OK) == 0 &&
+           access(RT_DIR "/decoder.nosplash", F_OK) != 0;
+}
+
+static void* splash_thread(void* arg)
+{
+    (void)arg;
+    while (!g_quit) {
+        pthread_mutex_lock(&g_ui);
+        splash_apply(now_ms());
+        const int busy = g_splash.on;
+        pthread_mutex_unlock(&g_ui);
+        usleep(busy ? 66000 : 250000);
+    }
+    return 0;
+}
 
 /* the display thread: presenting for the box alone or not, and a present now */
 static void notice_window(int on, int kick)
@@ -3399,7 +3873,8 @@ static void notice_under_again(void)
         sub_put(g_sub.x, g_sub.y, g_panel.w, g_panel.h, g_sub.last);
     if (!g_sub.vol_in)
         return;
-    const uint8_t* const src = (g_vol.pill ? g_vol.last_alpha < 15 : g_vol.fade != 0) ? g_vol_faded : g_vol_px;
+    const uint8_t* const src =
+        (vol_look() != VOL_LOOK_STOCK ? g_vol.last_alpha < 15 : g_vol.fade != 0) ? g_vol_faded : g_vol_px;
     vol_blit(g_vol.drawn_x, g_vol.drawn_y, g_vol.drawn_w, g_vol.drawn_h, src);
 }
 
@@ -3437,6 +3912,8 @@ static void notice_out(int phone)
 static void notice_apply(long long now)
 {
     notice_read(now);
+    if (g_notice.state != NOTICE_NONE && (g_splash.on || g_sub.splash_in))
+        splash_out(0);
     const int phone = g_win.shown == 1;
     /* iDrive's camera display stays seconds longer than the parking assistant's "on": its stream counts too */
     const int camera = g_notice.state != NOTICE_NONE && !phone ? camera_coming(now) || g_bmw_video : 0;
@@ -3630,7 +4107,7 @@ static void* display_thread(void* arg)
             }
             if (g_box.clear_have) {
                 have = 0;
-                if (g_notice_started)
+                if (g_notice_started || g_splash_started)
                     g_box.have = 0;
                 g_box.clear_have = 0;
             }
@@ -3646,15 +4123,19 @@ static void* display_thread(void* arg)
             const long long left = due - now_ms();
             if (repeat || (g_box.fresh && (!beat || left <= 0)))
                 break;
+            if (g_splash_started && have && !phone && g_boot_prime > 0) {
+                repeat = 1;
+                break;
+            }
             if (g_notice_started && have && !phone && g_boot_prime > 0) {
                 repeat = 1;
                 break;
             }
-            if ((!have && !g_box.fresh) || (phone ? g_opt.repeat_ms <= 0 : !g_notice_started || !g_notice_window)) {
+            if ((!have && !g_box.fresh) || (phone ? g_opt.repeat_ms <= 0 : (!g_notice_started || !g_notice_window) && (!g_splash_started || !g_splash_window))) {
                 pthread_cond_wait(&g_box.posted, &g_box.lock);
                 continue;
             }
-            if (!phone && g_notice_kick) {   /* the notice changed: present now */
+            if (!phone && g_notice_kick) {   /* the notice or splash changed: present now */
                 repeat = 1;
                 break;
             }
@@ -3677,16 +4158,16 @@ static void* display_thread(void* arg)
             g_box.showing = take;
             g_box.fresh = 0;
             have = 1;
-            if (g_notice_started)
+            if (g_notice_started || g_splash_started)
                 g_box.have = 1;
             if (g_win.shown != 1)
                 ++g_stat.hidden;
         }
-        /* the stability notice only (g_notice_started): a present now, presents for it alone, priming its stream */
+        /* the stability notice / connecting splash only: a present now, presents for it alone, priming its stream */
         int kick = 0, notice = 0, prime = 0;
-        if (g_notice_started) {
+        if (g_notice_started || g_splash_started) {
             kick = g_notice_kick;
-            notice = g_notice_window;
+            notice = g_notice_window || g_splash_window;
             prime = g_win.shown != 1 ? (g_boot_prime > 0 ? g_boot_prime-- : 0) : (g_boot_prime = 0, 0);
             g_notice_kick = 0;
         }
@@ -3696,9 +4177,9 @@ static void* display_thread(void* arg)
         due = (at >= due && at - due < BEHIND_BEAT_MS ? due : at) + BEHIND_BEAT_MS;
         if (g_win.shown == 1) {
             car_present(&g_box.pic[show], repeat);
-            if (g_notice_started)
+            if (g_notice_started || g_splash_started)
                 g_stream_primed = 1;
-        } else if (!g_notice_started) {
+        } else if (!g_notice_started && !g_splash_started) {
             /* a picture while the window is hidden: nothing to present (without the notice, as always) */
         } else if (prime > 0 && have) {
             car_present(&g_box.pic[show], 1);
@@ -3886,9 +4367,12 @@ static void window_policy_locked(void)
     if (show != g_win.shown || g_win.behind != was_behind)
         say("window: %s%s", !show ? "hidden" : g_win.behind ? "behind iDrive's" : "shown",
             show || !camera ? "" : camera == 2 ? " at once (reverse)" : " at once (parking assistant)");
-    if (!g_notice_started)
-        window_set(show);
-    else {
+    if (show && g_sub.splash_in)
+        splash_out(1);
+    if (!g_notice_started) {
+        if (show || !g_splash.on)
+            window_set(show);
+    } else {
         if (show && g_notice.on) {   /* the notice's window out first: its viewport reset before the whole window */
             g_win.shown = 1;
             notice_apply(now);
@@ -3896,7 +4380,7 @@ static void window_policy_locked(void)
             g_win.shown = 0;
             notice_apply(now);
         }
-        if (show || !g_notice.on)   /* hidden: not while the window shows the notice alone (it hides itself) */
+        if (show || (!g_notice.on && !g_splash.on))   /* hidden: not while the window shows the notice or splash alone */
             window_set(show);
     }
     g_win.shown = show;
@@ -4567,7 +5051,7 @@ static int read_session(int fd)
  * existed in this boot yet (decoder.streamed). From the NBT project's main-menu badge (2026-12-07). */
 static void boot_picture(void)
 {
-    if (access(NOTICE_FILE, F_OK) != 0)
+    if (access(NOTICE_FILE, F_OK) != 0 && !g_splash_enabled)
         return;
     if (g_opt.width != 1280 || g_opt.height != 480) {
         say("boot picture: none (window %dx%d, the notice needs the whole 1280x480)", g_opt.width, g_opt.height);
@@ -4625,6 +5109,7 @@ static int run(void)
         if (notice_font_load(font) != 0)
             g_notice_check = 0;
     }
+    g_splash_enabled = splash_wanted();
     if (!g_opt.bench && car_open() != 0)
         return 2;
     if (!g_opt.bench)
@@ -4634,8 +5119,15 @@ static int run(void)
             g_notice_started = g_notice_ran = 1;
         else
             say("notice: thread did not start, no stability notice");
-        boot_picture();
     }
+    if (g_splash_enabled) {
+        if (pthread_create(&g_splash_thread, 0, splash_thread, 0) == 0)
+            g_splash_started = g_splash_ran = 1;
+        else
+            say("splash: thread did not start, no connecting splash");
+    }
+    if (g_notice_check || g_splash_enabled)
+        boot_picture();
 
     for (;;) {
         if (g_opt.ready) {
