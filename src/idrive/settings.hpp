@@ -70,29 +70,36 @@ static inline void slotVersion(char slot,char* out,size_t size) {
 }
 enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
-            kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
+            kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs, kFlagMeasure,
             kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlag500mA, kFlagMini, kFlagCarGps,
-            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
+            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer,
+            kFlagClusterArrival, kFlagPlainLetters, kFlagDayNightLog, kFlagClimateLog, kFlagCarSensorsOff,
+            kFlagAaCallsOff, kFlagAaCallLink, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
                                      "tel-to-carplay","favourites-first","nav-to-phone","resume-off",
-                                     "voice-off","media-to-phone","session-logs","resume-back",
+                                     "voice-off","media-to-phone","session-logs","measure-perf","resume-back",
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
-                                     "decoder.panelpage2","touchpad","ssh-server"};
+                                     "decoder.panelpage2","touchpad","ssh-server","cluster-arrival",
+                                     "cluster-plain-letters","daynight-log","climate-log","aa-car-sensors-off",
+                                     "aa-calls-off","aa-call-link"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
 // 2026-12-21 (owner: devices are chosen one by one, the cluster's options are automatic) also gate-on ("Connect
 // automatically"), wifi.off, wifi-onboard.on, bmw-to-fav8 (now bmw-app), hud-lanes, hud.on, hud-modern-3d,
 // hud-top-mode, nav-street-name and decoder.screennav; since 2026-12-22 wifi-aa (the wireless program is chosen by
 // the phone that comes); since 2026-12-23 resume-back-off (now resume-back, off by default);
 // since 2026-12-26 speedlock-exempt (speedLockHook does it without being asked); since 2026-12-28 decoder.novolume and
-// decoder.volpill (one volume popup, no choice).
+// decoder.volpill (one volume popup, no choice); the boxes of test packages that are gone: decoder.splash, wifi.handover,
+// song-list, wifi.hwcrypto (the stick encrypts by itself now, wifi-no-hwcrypto switches it off), aa.chacha20 (every phone
+// is offered it first now, aa-chacha20-off switches it off).
 const char* const kOldFlags[]={"anamorph","center800","classic","decoder.hw","start-at-boot.off","nav-off","maintain-bt-off",
                                "call-to-carplay","carplay.480","audio-resample","wifi-onboard.off",
                                "gate-on","wifi.off","wifi-onboard.on","bmw-to-fav8","hud-lanes","hud.on","hud-modern-3d",
                                "hud-top-mode","nav-street-name","decoder.screennav","wifi-aa","resume-back-off","speedlock-exempt",
-                               "decoder.novolume","decoder.volpill"};
+                               "decoder.novolume","decoder.volpill","decoder.splash","wifi.handover","song-list",
+                               "wifi.hwcrypto","aa.chacha20"};
 static inline void pkgPath(const char* name,char* out,size_t size) { snprintf(out,size,"%s%s%s",g_top,kPkgDir,name); }
 // a flag is its file; two of them say it in the file: decoder.panelsize "full" (the large overlay), decoder.speedlimit
 // "both" (the sign in the cluster and the HUD; any content counts as on, as its readers take it)
@@ -122,11 +129,14 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {736,788,kFlagRounded,true},
                     {739,782,kFlagFavFirst,true},
                     {903,904,kFlagResumeOff,false},{906,907,kFlagVoiceOff,false},{909,910,kFlagTouchpad,true},
-                    {1092,1093,kFlagSessionLogs,true},{1108,1109,kFlagResumeBack,true},
+                    {1092,1093,kFlagSessionLogs,true},{4532,6131,kFlagMeasure,true},{1108,1109,kFlagResumeBack,true},
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4407,4408,kFlagAltOverlay,true},{4411,4412,kFlagClusterArrival,true},
+                    {4414,4415,kFlagPlainLetters,true},{4485,4486,kFlagDayNightLog,true},
+                    {4488,4489,kFlagClimateLog,true},{4502,4503,kFlagCarSensorsOff,false},{4505,4506,kFlagAaCallsOff,false},
+                    {4508,4509,kFlagAaCallLink,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
@@ -137,10 +147,11 @@ const Forward kForwards[]={{kFlagMediaPhone,"MEDIA button","Opens current music 
 const int kForwardCount=sizeof(kForwards)/sizeof(kForwards[0]);
 const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=4172;
 // rows greyed out while another flag is there (set) or not (!set): "Phone button shows Favourites first" while the
-// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" while the directions are off, Dead
-// reckoning without the car's GPS
+// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" and "Arrival time and
+// distance in the cluster" while the directions are off, Dead reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
-const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4410,kFlagNavOff,true},
+                         {3100,kFlagCarGps,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it
@@ -150,7 +161,7 @@ const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // base + 2, the action event that opens the page base + 3 (its combined action's raAction base + 5); the page's list
 // base + 7, its raListModel base + 8, its raAction base + 9 (its value: the row). name and shown: the row's two
 // texts (the box has room for about 15 letters: emulator 2026-12-22, see rules_patch.hpp); titles and about: an option's two lines (a line of about has room for
-// about 58 letters). All English, as free text.
+// about 46 letters: the list in the emulator, 2026-12-26). All English, as free text.
 struct Choice { const char* file; const char* name; int n, def; unsigned base, page; bool stays;
                 const char* const* values; const char* const* shown; const char* const* titles; const char* const* about; };
 const char* const kOpenValues[]={"never","startup","always"};      // nbt_knob (openMode)
@@ -166,7 +177,7 @@ const char* const kSideAbout[]={"Adjusts image based on steering wheel positioni
                                 "Driver sits on the right"};
 const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
 const char* const kSchemeShown[]={"Automatic","Always Light","Always Dark"};
-const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on","Suggests light mode at all times",
+const char* const kSchemeAbout[]={"Follows the instrument cluster or the lights","Suggests light mode at all times",
                                   "Suggests dark mode at all times"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
 const char* const kAudioSourceShown[]={"Automatic","Legacy"};

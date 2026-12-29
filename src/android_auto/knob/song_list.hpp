@@ -29,13 +29,14 @@ inline Place place(const std::string& line) {
 // the title with its place, in the characters a row of the cluster has (kombi::kMaxChars; more is cut off there): a long
 // title is shortened with an ellipsis, so that the place is always whole. The title alone for a queue of one, a place
 // that is not known, and one that would take more than kPlaceMax characters ("12345/67890": too little title left).
+// plainOnly: cluster-plain-letters, measured as it is sent ("đ" as "dj").
 enum { kPlaceMax = 10 };
-inline std::string withPlace(const std::string& title, const Place& p) {
+inline std::string withPlace(const std::string& title, const Place& p, bool plainOnly = false) {
     char b[32];
     if (p.index < 0 || p.count < 2) return title;
     const int n = snprintf(b, sizeof(b), " %d/%d", p.index + 1, p.count);
     std::vector<uint8_t> u;
-    kombi::putText(u, title, (size_t)-1);   // as the cluster gets it: without what it cannot show
+    kombi::putText(u, title, (size_t)-1, plainOnly);   // as the cluster gets it: without what it cannot show
     const size_t have = u.size() / 2, room = (size_t)(kombi::kMaxChars - n);
     if (n > kPlaceMax || !have) return title;
     std::string out;

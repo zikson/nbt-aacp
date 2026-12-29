@@ -16,11 +16,15 @@
 #include "aa_video_capture.h"
 #include "aa_heading.h"
 #include "aa_nav_hold.h"
+#include "aa_car.h"
 #include "aa_session.hpp"
 #include "aa_media_out.hpp"
 #include "aa_mic.hpp"
 #include "day_night.h"
+#include "../carplay/cp_replay.h"
 #include "decoder/nbt_picture_stale.h"
+#include "nbt_status.h"
+#include <math.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -66,6 +70,10 @@ namespace {
 //   0x8004 NextTurnEvent             {1 road, 2 turn_side, 3 event, 5 turn_number, 6 exit_angle}
 //   0x8005 NextTurnDistanceEvent     {1 distance_m, 3 display_distance_e3, 4 unit}
 // Maneuver type = androidx.car.app.navigation.model.Maneuver TYPE_*.
+// With cluster-arrival (knob/cluster_arrival.hpp) nav.state also has dest_m, the metres of the first destination's
+// distance (0x8007 field 2.1.1, -1 = none), and dest_at, the monotonic ms of the message that gave eta_sec, so that
+// nbt_cluster can age the seconds; a 0x8007 without field 2 keeps the last ones (nbt_cluster lets them count 2 min),
+// the guidance's end (status 2) forgets them with eta_sec.
 // nav.state is written atomically (tmp + rename) whenever something changes, and every 5 s while the phone guides
 // (nav_keep); the file is small and in RAM. A new manoeuvre waits for its distance (aa_nav_hold.h).
 enum NavMessage {
@@ -89,7 +97,9 @@ struct NavInfo {
     bool has_angle;
     std::string road, dist_text, road2, lanes, eta_text, dest_dist; // lanes: "4h,1o,1o" (see nav_status)
     unsigned seq;       // incremented on every write
-    NavInfo() : status(0), type(0), unit(0), type2(-1), dest_unit(0), dist_m(-1), eta_sec(-1), exit_angle(0), exit_no(0), has_angle(false), seq(0) {}
+    long long dest_m, dest_at; // cluster-arrival: the first destination's metres, when eta_sec came (monotonic ms); -1 / 0 = none
+    NavInfo() : status(0), type(0), unit(0), type2(-1), dest_unit(0), dist_m(-1), eta_sec(-1), exit_angle(0), exit_no(0), has_angle(false), seq(0),
+                dest_m(-1), dest_at(0) {}
 };
 NavInfo g_nav;
 aa_nav_hold g_nav_hold = {0, 0, 0};
@@ -275,6 +285,14 @@ void nav_write()
                      g_nav.dest_dist.substr(0, 16).c_str(), g_nav.dest_unit);
     if (n <= 0)
         return;
+    if (n < (int)sizeof(buf) && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-arrival", F_OK) == 0) {
+        // the lines only when they fit whole (nbt_cluster reads them only with the same flag)
+        const int m = snprintf(buf + n, sizeof(buf) - n, "dest_m=%lld\ndest_at=%lld\n", g_nav.dest_m, g_nav.dest_at);
+        if (m > 0 && n + m < (int)sizeof(buf))
+            n += m;
+        else
+            buf[n] = 0;
+    }
     int fd = open("/fs/ram3/nbt-aa-native/nav.state.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
@@ -283,6 +301,8 @@ void nav_write()
     if (w == n)
         rename("/fs/ram3/nbt-aa-native/nav.state.tmp", "/fs/ram3/nbt-aa-native/nav.state");
 }
+
+long long now_ms();
 
 // one message of the navigation status channel
 void nav_update(uint16_t id, const uint8_t* b, size_t len)
@@ -302,6 +322,8 @@ void nav_update(uint16_t id, const uint8_t* b, size_t len)
                 g_nav.dist_m = -1;   // the next route's first manoeuvre must not get it
                 g_nav.dist_text.clear();
                 aa_nav_hold_end(&g_nav_hold);
+                g_nav.dest_m = -1;
+                g_nav.dest_at = 0;
             }
         }
     } else if (id == kNavState) {
@@ -383,16 +405,21 @@ void nav_update(uint16_t id, const uint8_t* b, size_t len)
         const uint8_t* dd;
         size_t ddn;
         if (pb_sub(b, len, 2, &dd, &ddn)) {
+            g_nav.dest_m = -1;   // cluster-arrival: the metres of this message only
             if (pb_sub(dd, ddn, 1, &d, &n)) {
                 g_nav.dest_dist = pb_str(d, n, 2);
                 if (pb_int(d, n, 3, &x))
                     g_nav.dest_unit = (int)x;
+                if (pb_int(d, n, 1, &x))
+                    g_nav.dest_m = x;
             }
             std::string eta = pb_str(dd, ddn, 2);
             if (!eta.empty())
                 g_nav.eta_text = eta;
-            if (pb_int(dd, ddn, 3, &x))
+            if (pb_int(dd, ddn, 3, &x)) {
                 g_nav.eta_sec = x;
+                g_nav.dest_at = now_ms();   // cluster-arrival: the seconds are counted from here
+            }
         }
     } else if (id == kNextTurnEvent) {
         // old event numbers -> maneuver type for a left / right turn: {event, type if left, type if right}
@@ -682,6 +709,7 @@ void save(Capture* c, const uint8_t* p, size_t n, uint64_t pts, bool config)
     } else if (!config && !pictured) {
         pictured = true;
         nbt_session_step("ready");
+        nbt_status_first_picture();
     }
     pthread_mutex_lock(&c->mutex);
     if (c->live && !config && (c->error || c->frames >= c->frame_limit))
@@ -869,10 +897,10 @@ void stop_live(int)
 const char* const kInputFifo = "/fs/ram3/nbt-aa-native/input.fifo";
 
 // Car day/night for Android Auto's night mode (dark maps at night). "Color scheme" in Advanced (user 2026-12-06:
-// color-scheme in the package, "day" / "night") forces it; Automatic (no file) follows the headlights, as before: this
-// NBT has no day/night car data property, so the HMI plugin writes CDS controls.headlights to kHeadlightsFile (nightPoll) as
+// color-scheme in the package, "day" / "night") forces it; Automatic (no file) follows the car: the HMI plugin
+// decides between the car's own day / night signal and the headlights (day_night.h) and writes kHeadlightsFile (nightPoll) as
 // '{"headlights":N}'; 0 = day, anything else = night. Returns 1 night, 0 day, -1 unknown (Automatic without the
-// headlights' value, or an error answer: keep what the phone has). Checked once a second, so a change applies at once.
+// car's value, or an error answer: keep what the phone has). Checked once a second, so a change applies at once.
 // The rule is day_night.h's (nbt_decoder.c takes the same for Android Auto's volume look).
 const char* const kHeadlightsFile = NBT_DAY_NIGHT_HEADLIGHTS;
 const char* const kColorSchemeFile = NBT_DAY_NIGHT_SCHEME;
@@ -902,53 +930,122 @@ int car_night()
     return nbt_day_night(0, b);
 }
 
+// A drive played back, parked (the web page's Route tab, scripts/fake_drive.py): nbt_carplay's player
+// (src/carplay/cp_replay.c), so one drive plays the same on both phones. While /fs/ram3/nbt-aa-location-replay is
+// there its points go to the phone instead of the car's position; never while the car moves (the plugin's
+// /fs/ram3/nbt-aa-vehicle). The log has the drive's start and end, never a position. True: the phone got a point of it.
+void replay_line(const char* text)
+{
+    printf("AA_LOCATION %s\n", text);
+}
+
+bool car_replay(nbt::AASession& session)
+{
+    char vehicle[16384];
+    const int fd = open("/fs/ram3/nbt-aa-vehicle", O_RDONLY);
+    const ssize_t n = fd < 0 ? 0 : read(fd, vehicle, sizeof(vehicle) - 1);
+    if (fd >= 0)
+        close(fd);
+    vehicle[n > 0 ? n : 0] = 0;
+    struct replay_fix f;
+    if (!replay_poll(now_ms(), replay_car_moves(vehicle), "the phone", replay_line, &f))
+        return false;
+    double course = fmod(f.course, 360.0);
+    if (course < 0)
+        course += 360;
+    session.postLocation(f.lat_e7, f.lon_e7, (int)floor(f.speed * 1000 + 0.5), (int)floor(course * 1e6 + 0.5), true, 0, false);
+    return true;
+}
+
 // The car's position for Android Auto (Features "Use the car's GPS for Android Auto *": boot.sh sets NBT_CAR_GPS=1;
 // Rainer Tok's, discussion 56, 2026-12-14): the plugin's line in /fs/ram3/nbt-aa-gps (aa_entry_plugin.cpp gpsLine)
 // goes to the session once a second while it is at most 30 s old; patches/nbt-aad-zz-sensor-gps.patch declares the
 // LOCATION sensor and sends it once the phone has started it. The line's heading is the car's number taken as degrees:
 // it is read the way that fits the way driven, as nbt_carplay does (aa_heading.h); the gear for that comes from the
 // plugin's /fs/ram3/nbt-aa-vehicle. The log says how it is read when that is settled and when it changes, never a
-// heading.
+// heading. The speed sent is the car's newest from that file when it changed after the line. A standing car gets no
+// new line: past 30 s the last line goes on out, with speed 0, while the same file says the car stands where the line
+// put it, also one found old at the start (aa_position_step); one AA_GPS line when that starts and one when it ends,
+// never a position.
 struct CarHeading {
-    aa_heading h;
+    aa_position p;
     int said;
-    time_t mtime;
-    char line[128];
-    CarHeading() : said(-1), mtime(0) { aa_heading_init(&h); line[0] = 0; }
+    CarHeading() : said(-1) { aa_position_init(&p); }
 };
 CarHeading g_heading;
 
 void car_position(nbt::AASession& session)
 {
-    const int fd = open("/fs/ram3/nbt-aa-gps", O_RDONLY);
-    if (fd < 0)
+    if (car_replay(session))   // a drive played back, parked: its point instead of the car's, the held one's too
         return;
     struct stat st;
-    char b[128];
-    int v[7];
-    const ssize_t n = fstat(fd, &st) == 0 && time(0) - st.st_mtime <= 30 ? read(fd, b, sizeof(b) - 1) : 0;
-    close(fd);
+    char b[128], g[800];
+    int v[7], bearing = 0, has = 0;
+    const char* log = 0;
+    const int fd = open("/fs/ram3/nbt-aa-gps", O_RDONLY);
+    const bool known = fd >= 0 && fstat(fd, &st) == 0;
+    const ssize_t n = known ? read(fd, b, sizeof(b) - 1) : 0;
+    if (fd >= 0)
+        close(fd);
     b[n > 0 ? n : 0] = 0;
-    if (sscanf(b, "%d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) != 7)
-        return;
-    int bearing = 0;
-    bool has = false;
-    if (st.st_mtime != g_heading.mtime || strcmp(b, g_heading.line)) {   // a new line (read once a second)
-        char g[800];
-        const int vfd = open("/fs/ram3/nbt-aa-vehicle", O_RDONLY);
-        const ssize_t gn = vfd >= 0 ? read(vfd, g, sizeof(g) - 1) : 0;
-        if (vfd >= 0)
-            close(vfd);
-        g[gn > 0 ? gn : 0] = 0;
-        g_heading.mtime = st.st_mtime;
-        snprintf(g_heading.line, sizeof(g_heading.line), "%s", b);
-        has = aa_heading_line(&g_heading.h, now_ms(), v, aa_heading_reverse(g), &bearing) != 0;
-        char t[160];
-        if (aa_heading_said(&g_heading.h, &g_heading.said, t, sizeof(t)))
-            printf("AA_GPS %s\n", t);
-    } else
-        has = aa_heading_bearing(&g_heading.h, &bearing) != 0;
-    session.postLocation(v[0], v[1], v[2], bearing, has, v[5], v[6] != 0);
+    const int vfd = n > 0 ? open("/fs/ram3/nbt-aa-vehicle", O_RDONLY) : -1;   // read once a second
+    const ssize_t gn = vfd >= 0 ? read(vfd, g, sizeof(g) - 1) : 0;
+    if (vfd >= 0)
+        close(vfd);
+    g[gn > 0 ? gn : 0] = 0;
+    const bool sent = aa_position_step(&g_heading.p, b, known ? (long long)st.st_mtime : -1,
+                                       known && time(0) - st.st_mtime <= 30, g, now_ms(), v, &bearing, &has, &log) != 0;
+    if (log)
+        printf("AA_GPS %s\n", log);
+    char t[160];
+    if (aa_heading_said(&g_heading.p.h, &g_heading.said, t, sizeof(t)))
+        printf("AA_GPS %s\n", t);
+    if (sent)
+        session.postLocation(v[0], v[1], v[2], bearing, has != 0, v[5], v[6] != 0);
+}
+
+// The car's speed, gear (aa_car.h) and parking brake (nbt_knob's nbt-aa-brake), looked at twice a second; NBT_CAR_SENSORS=0 (package file aa-car-sensors-off) sends
+// none. The log says once that each is there, never a value. nbt_knob writes the wheels' speed only while kSpeedWant is
+// there.
+const char* const kSpeedWant = "/fs/ram3/nbt-aa-speed-want";
+aa_car g_car;
+bool g_car_said[3];
+
+void small_file(const char* path, char* b, size_t size)
+{
+    const int fd = open(path, O_RDONLY);
+    const ssize_t n = fd >= 0 ? read(fd, b, size - 1) : 0;
+    if (fd >= 0)
+        close(fd);
+    b[n > 0 ? n : 0] = 0;
+}
+
+void car_sensors(nbt::AASession& session)
+{
+    char gear_text[64], wheel[64], trip[1700], brake[8];
+    small_file("/fs/ram3/nbt-aa-gear", gear_text, sizeof(gear_text));
+    small_file("/fs/ram3/nbt-aa-speed", wheel, sizeof(wheel));
+    small_file("/fs/ram3/nbt-aa-trip", trip, sizeof(trip));
+    small_file("/fs/ram3/nbt-aa-brake", brake, sizeof(brake));
+    const int gear = aa_car_gear(gear_text);
+    const bool braked = brake[0] == '0' || brake[0] == '1';
+    long mm_s = 0;
+    const bool moving = aa_car_speed(&g_car, wheel, trip, gear, now_ms(), &mm_s) != 0;
+    if (moving)
+        session.postCarSpeed((int32_t)mm_s);
+    if (gear != AA_CAR_GEAR_NONE)
+        session.postCarGear(gear);
+    if (braked)
+        session.postCarParkingBrake(brake[0] == '1');
+    if (moving && !g_car_said[0])
+        printf("AA_CAR speed known (%s)\n", wheel[0] ? "the wheels on the MOST bus" : "iDrive's");
+    if (gear != AA_CAR_GEAR_NONE && !g_car_said[1])
+        printf("AA_CAR gear known\n");
+    if (braked && !g_car_said[2])
+        printf("AA_CAR parking brake known\n");
+    g_car_said[0] |= moving;
+    g_car_said[1] |= gear != AA_CAR_GEAR_NONE;
+    g_car_said[2] |= braked;
 }
 
 bool allowed_key(unsigned k)
@@ -1106,6 +1203,17 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     const bool keep_still = c.live && own && !strcmp(own, "1");
     const char* gps = getenv("NBT_CAR_GPS");
     const bool car_gps = c.live && gps && !strcmp(gps, "1");
+    const char* sensors = getenv("NBT_CAR_SENSORS");
+    const bool car_values = c.live && !(sensors && !strcmp(sensors, "0"));
+    long long next_car = 0;
+    if (car_values) {   // before the start: with the car's GPS only sensors with a value are declared
+        aa_car_init(&g_car);
+        g_car_said[0] = g_car_said[1] = g_car_said[2] = false;
+        const int want = open(kSpeedWant, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (want >= 0)
+            close(want);
+        car_sensors(session);
+    }
     printf("AA_VIDEO_CAPTURE_BEGIN max_seconds=%u max_bytes=8388608 max_frames=%u no_display=1 no_audio_playback=1\n",
            seconds, c.frame_limit);
     if (!session.start(pair[0])) {
@@ -1200,6 +1308,10 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
             if (car_gps)
                 car_position(session);
         }
+        if (!bye_until && car_values && now_ms() >= next_car) {
+            next_car = now_ms() + 500;
+            car_sensors(session);
+        }
         if (!bye_until && bg_focus && now_ms() >= next_focus_check && now_ms() - start >= 2000) {
             next_focus_check = now_ms() + 250;
             const int visible = access("/fs/ram3/nbt-aa-hidden", F_OK) != 0 ||
@@ -1246,6 +1358,8 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     nbt::mic::stop();        // before the session: the capture sends to it
     unlink("/fs/ram3/nbt-aa-voice");   // a voice session the phone did not end
     session.stop();
+    if (car_values)
+        unlink(kSpeedWant);
     if (c.live)
         unlink("/fs/ram3/nbt-aa-native/nav.state");
     // USB reader's individual transfer is bounded; no cancellation of a live URB.

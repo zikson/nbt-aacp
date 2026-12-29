@@ -85,6 +85,8 @@ def built_files(built, pem_dir):
         result.append((source, name, target, mode))
     # Advanced > Reboot (src/idrive/reboot): UDS to the head unit's own diagnostic server
     result.append((programs / 'nbt_reset', 'slot/nbt_reset', SLOT + '/nbt_reset', '700'))
+    # Developer Options > Status > Performance: "Measure performance" (src/android_auto/perf)
+    result.append((programs / 'nbt_perf', 'slot/nbt_perf', SLOT + '/nbt_perf', '700'))
     # read-only test tool for the parking screen analysis (docs/PARKING-RETURN.md)
     result.append((programs / 'nbt_hmi_peek', 'slot/nbt_hmi_peek', SLOT + '/nbt_hmi_peek', '700'))
     return result
@@ -150,6 +152,14 @@ def main():
         keygen = carplay.with_name('nbt_keygen')   # makes the pairing keys ahead; without it nbt_carplay does
         if keygen.is_file():
             files += [(keygen, 'slot/nbt_keygen', SLOT + '/nbt_keygen', '700')]
+    # Developer Options > Cluster and car tests > "Encryption speed test" (src/android_auto/cryptotest)
+    crypto = args.built.resolve() / 'programs' / 'nbt_cryptotest' if args.built else None
+    if crypto and crypto.is_file():
+        files = list(files) + [(crypto, 'slot/nbt_cryptotest', SLOT + '/nbt_cryptotest', '700')]
+    # Developer Options > Cluster and car tests > "CPU load 1 s" / "CPU load 5 s" (src/android_auto/loadtest)
+    load = args.built.resolve() / 'programs' / 'nbt_loadtest' if args.built else None
+    if load and load.is_file():
+        files = list(files) + [(load, 'slot/nbt_loadtest', SLOT + '/nbt_loadtest', '700')]
     # SSH and SFTP on the web interface's port (scripts/ssh_deps.py, docs/REMOTE.md): the two only together
     ssh = [args.built.resolve() / 'programs' / name for name in ('dropbear', 'sftp-server')] if args.built else []
     if ssh and all(path.is_file() for path in ssh):

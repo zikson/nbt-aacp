@@ -123,10 +123,20 @@ GERMAN = {
     290: 'Tasten weiterleiten',
     298: 'BMW-App',
     299: 'Entwickleroptionen',
+    330: 'Status',
+    331: 'Leistung',
+    332: 'Leistung: Anteile eines CPU-Threads',
     300: 'Deinstallieren',
     301: 'CarPlay / Android Auto entfernen?',
     302: 'Deinstallation konnte nicht vorgemerkt werden',
+    304: 'Kombi- und Fahrzeugtests',
     305: 'USB-Geraet nicht aktiv',
+    306: 'Diagnose-Lesetest (Motor)',
+    311: 'Kabellos, mit Zeile oben. Im Auto ungetestet',
+    312: 'Verschl\u00fcsselung: Tempotest',
+    313: 'Zeichentest im Kombi starten',
+    315: 'CPU-Last 1 s',
+    316: 'CPU-Last 5 s',
 }
 ENGLISH = {
     1: 'CarPlay / Android Auto',
@@ -235,11 +245,22 @@ ENGLISH = {
     290: 'Forward buttons',
     298: 'BMW app',
     299: 'Developer Options',
+    # Developer Options > Status, its button and title: Performance (pages 90 and 91)
+    330: 'Status',
+    331: 'Performance',
+    332: 'Performance: % of one thread',
     300: 'Uninstall',
     301: 'Uninstall CarPlay / Android Auto support?',
     302: 'Could not queue the uninstall',
     303: '(no entries)',
+    304: 'Cluster and car tests',
     305: 'USB device not enabled',
+    306: 'Diagnostic read test (engine unit)',
+    311: 'Wireless, needs the row above. Not car-tested',
+    312: 'Encryption speed test',
+    313: 'Start cluster character test',
+    315: 'CPU load 1 s',
+    316: 'CPU load 5 s',
 }
 # "Android Auto DPI" (Developer Options, user 2026-12-08): the gauge's text by its value, 100 .. 200 in 10 DPI steps
 # (aa_entry_plugin.cpp kDpi: DPI_FIRST + step)

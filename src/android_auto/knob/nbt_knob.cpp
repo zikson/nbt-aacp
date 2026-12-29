@@ -106,6 +106,7 @@
 #include "song_list.hpp"
 #include "car/ccs_config.hpp"
 #include "car/ccs_input.hpp"
+#include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -125,13 +126,20 @@
 #include "log_stamp.hpp"
 #include "call_after_ring.hpp"
 #include "panel_keys.hpp"
+#include "title_wait.hpp"
 #include "source_restore.hpp"
 #include "motion_feed.hpp"
+#include "daynight_log.hpp"
+#include "climate_log.hpp"
+#include "diag_read.hpp"
+#include "wheel_speed.hpp"
 #include "bt_start.hpp"
 #include "ctrl_sources.hpp"
 #include "bt_user.hpp"
 #include "touchpad.hpp"
+#include "daynight_ask.hpp"
 #include "../nbt_devices.h"
+#include "../day_night.h"
 #define printf stamped
 
 namespace {
@@ -930,6 +938,10 @@ long long g_btSentMs = 0, g_btNextMs = 0;
 unsigned g_btCdHandle = 0;            // under g_btMx: our pending request (0 = none)
 int g_btCdResult = 0;                 // under g_btMx: 1 done, -1 refused, 0 waiting
 bool g_btCdWant = false;              // main thread: a request still to be done
+unsigned g_clHandle = 0;              // under g_btMx: the call link's request (callLinkIfNeeded), 0 = none or answered
+long long g_clOtherMs = -100000;      // under g_btMx: someone else's (iDrive's menu) last connect / disconnect / selection
+uint8_t g_clDropped[6];               // under g_btMx: the phone it disconnected
+bool g_clDrop = false;                // under g_btMx: ... since the call link last looked
 unsigned g_btCdFkt = 0, g_btCdMask = 0;   // the profile: 1 telephone, 2 additional telephone, 3 audio (see above)
 unsigned g_btCdThen = 0;
 bool g_btCdReclaim = false;           // main thread: C12 (profile 3) to free /dev/IAP1 from io-fs-media, then C11 (3)
@@ -1143,6 +1155,13 @@ void onBtUnit(const nbt::most::View& m, void*) {
         g_btUnit = m.src;
         g_btUnitKnown = true;
     }
+    if (m.op == 0x6 && (m.fkt == 0xC11 || m.fkt == 0xC12 || m.fkt == 0xC13) && m.len >= 8 && g_selfDev &&
+        m.src != g_selfDev) {   // someone else's request (iDrive's menu): the call link keeps away (callLinkIfNeeded)
+        pthread_mutex_lock(&g_btMx);
+        g_clOtherMs = nowMs();
+        if (m.fkt == 0xC12) { memcpy(g_clDropped, m.data + 2, 6); g_clDrop = true; }
+        pthread_mutex_unlock(&g_btMx);
+    }
     if (m.op == 0x6 && m.fkt == 0xC13 && m.len >= 9 && g_selfDev && m.src != g_selfDev) {   // iDrive's own (see kBtUser)
         pthread_mutex_lock(&g_btMx);
         memcpy(g_btUserAddr, m.data + 2, 6);
@@ -1192,6 +1211,11 @@ void onBtUnit(const nbt::most::View& m, void*) {
         handle = (unsigned)m.data[0] << 8 | m.data[1];
         ours = g_btCdHandle && handle == g_btCdHandle && g_btCdResult == 0;
         if (ours) g_btCdResult = m.op == 0xD ? 1 : -1;
+        if (g_clHandle && handle == g_clHandle) {   // the call link's own: without the address
+            g_clHandle = 0;
+            printf("[BT] call link: request %04X: %s, last byte %02x\n", handle, m.op == 0xD ? "done" : "refused",
+                   m.data[m.len - 1]);
+        }
     }
     pthread_mutex_unlock(&g_btMx);
     if (!ours) return;
@@ -1700,8 +1724,10 @@ pthread_mutex_t g_scrMx = PTHREAD_MUTEX_INITIALIZER;
 // on our device, else the first). Under g_scrMx.
 unsigned g_scrAddr = 0, g_scrInst = 0, g_scr = 0, g_scrChanges = 0;
 bool g_scrAsk = true, g_scrKnown = false;
+void diagRegistry(const uint8_t* p, uint32_t len);   // the diagnostic read test's part of the registry, below
 void onScrInfo(uint32_t id, const uint8_t* p, uint32_t len, void*) {
     if (id != 0xC0000001u || len < 4) return;
+    diagRegistry(p, len);
     const uint32_t n = nbt::most::rdLe32(p);
     const unsigned me = g_selfDev;
     unsigned addr = 0, inst = 0;
@@ -2539,6 +2565,135 @@ void telAsk(nbt::most::Client& most) {
         printf("[Tel] Get 50/%02X PhoneConnectionStatus -> %04X: %s\n", inst, g_telUnit, ok ? "sent" : "FAILED");
     }
 }
+// Wireless Android Auto's calls (bt_start.hpp, callStep): 10 s after the session's phone has connected, the car is asked
+// whether a phone is its telephone; if none is, BTDConnectAs 1 (telephone) for the session's own phone, never another's,
+// five times at most, 15 s apart, the car asked again before each. Its own single request, not btCdQueue: that one
+// repeats for 3 min and is CarPlay's. The address: NBT_AA_WIRELESS_SESSION, there only during a wireless Android Auto
+// session (not CarPlay's, not the cable's). A phone whose telephone is unticked in iDrive's device menu, or that the menu
+// disconnects meanwhile, is left alone. PhoneConnectionStatus has no address: "connected" may be another phone, which
+// stays. A call on the phone's own earpiece is not seen by the car. Only with the package file aa-call-link (test option
+// in iDrive's Developer Options, read as nbt_knob starts), and not with NBT_AA_CALLS=0 (aa-calls-off). Never logs an
+// address, only its last two bytes. Profile 1 as the telephone is not confirmed in a car yet.
+bool wirelessAaPhone(uint8_t a[6]) {
+    char t[32] = "";
+    FILE* f = fopen(NBT_AA_WIRELESS_SESSION, "r");
+    if (!f) return false;
+    if (!fgets(t, sizeof(t), f)) t[0] = 0;
+    fclose(f);
+    if (strspn(t, "0123456789abcdef") != 12) return false;
+    unsigned any = 0;
+    for (int i = 0; i < 6; ++i) {
+        const char h[3] = { t[2 * i], t[2 * i + 1], 0 };
+        a[i] = (uint8_t)strtoul(h, 0, 16);
+        any |= a[i];
+    }
+    return any != 0 && sessionRunning() && !carPlaySession();
+}
+// the car's last device list says the phone's telephone is unticked (no list, not in it or not sensible: no)
+bool btTelephoneOff(const uint8_t a[6]) {
+    bool off = false;
+    pthread_mutex_lock(&g_btMx);
+    for (size_t i = 0; i + 12 <= g_btList.size(); ++i)
+        if (!memcmp(&g_btList[i], a, 6)) {
+            const unsigned sel = btSaneSel((unsigned)g_btList[i + 10] << 8 | g_btList[i + 11]);
+            off = sel && !(sel & 0x11);
+            break;
+        }
+    pthread_mutex_unlock(&g_btMx);
+    return off;
+}
+// main thread, every loop
+void callLinkIfNeeded(nbt::most::Client& most) {
+    static long long next = 0;
+    static bool on = false;
+    static uint8_t phone[6];
+    static btstart::CallLink link;
+    static const char* said = 0;   // why it waits, logged once
+    const long long now = nowMs();
+    if (now < next) return;
+    next = now + 200;
+    uint8_t a[6];
+    if (!wirelessAaPhone(a)) {
+        if (on && !link.over) printf("[BT] call link: the session ended after %d requests\n", link.tries);
+        on = false;
+        return;
+    }
+    if (!on || memcmp(a, phone, 6)) {
+        on = true;
+        said = 0;
+        memcpy(phone, a, 6);
+        btstart::callStart(link, now);
+        pthread_mutex_lock(&g_btMx);
+        g_clDrop = false;
+        g_clHandle = 0;
+        pthread_mutex_unlock(&g_btMx);
+        printf("[BT] call link: wireless Android Auto with ..:%02x:%02x: is a phone the car's telephone? asked in 10 s\n",
+               a[4], a[5]);
+    }
+    if (link.over) return;
+    pthread_mutex_lock(&g_btMx);
+    const bool dropped = g_clDrop && !memcmp(g_clDropped, phone, 6);
+    const bool request = g_btHandle || g_btCdHandle || now - g_clOtherMs < 15000;
+    const bool seen = g_btUnitSeen;
+    pthread_mutex_unlock(&g_btMx);
+    if (dropped) {
+        printf("[BT] call link: ..:%02x:%02x was disconnected in iDrive: left alone\n", a[4], a[5]);
+        link.over = true;
+        return;
+    }
+    const bool call = g_bmwMicBusy || access("/fs/ram3/nbt-aa-call", F_OK) == 0 || access(kPhoneCall, F_OK) == 0;
+    // the start's selection (g_btOn) counts once its wait is over, not for the 20 s or 1 min before
+    const bool other = request || g_btCdWant || g_btCdReclaim || g_btEnsureAt || g_btOff || g_btHoldAskMs ||
+                       (g_btOn && now >= g_btOnHoldUntil) || access(kBtWait, F_OK) == 0;
+    const bool down = most.state() != nbt::most::kUp || !seen || access("/fs/ram3/nbt-aa-hmi-down", F_OK) == 0;
+    const char* why = call ? "a call" : other ? "another Bluetooth request" : down ? "the car's Bluetooth is not up" : 0;
+    if (now >= link.next && why != said) {
+        if (why) printf("[BT] call link: waits: %s\n", why);
+        said = why;
+    }
+    bool known = false;
+    const bool connected = carPhoneConnected(&known);
+    known = known && (g_telConn[1] >= 0 || g_telConn[2] >= 0);   // two errors say nothing
+    switch (btstart::callStep(link, now, why != 0, known, connected)) {
+    case btstart::kCallWait:
+        break;
+    case btstart::kCallAsk:
+        telAsk(most);
+        break;
+    case btstart::kCallConnected:
+        printf("[BT] call link: a phone is the car's telephone (after %d requests): done\n", link.tries);
+        break;
+    case btstart::kCallFailed:
+        printf("[BT] call link: no phone is the car's telephone after %d requests: given up for this session\n", link.tries);
+        break;
+    case btstart::kCallSilent:
+        printf("[BT] call link: the car does not say whether a phone is its telephone: nothing sent, %s\n",
+               link.over ? "given up for this session" : "asked again in 15 s");
+        break;
+    case btstart::kCallSend: {
+        if (btTelephoneOff(phone)) {
+            printf("[BT] call link: ..:%02x:%02x has its telephone unticked in iDrive: not connected\n", a[4], a[5]);
+            link.over = true;
+            break;
+        }
+        const unsigned handle = btNextHandle();
+        nbt::most::Msg m;
+        m.txType = 0; m.varTag = 1; m.varVal = 0; m.hdrTag = 0xFFFFu;
+        m.dst = (uint16_t)g_btUnit; m.src = (uint16_t)most.deviceId(); m.fblock = 0x54; m.inst = 0x00; m.fkt = 0xC11;
+        m.opType = 0x6;
+        const uint8_t d[9] = { (uint8_t)(handle >> 8), (uint8_t)handle, a[0], a[1], a[2], a[3], a[4], a[5], 0x01 };
+        m.data.assign(d, d + 9);
+        pthread_mutex_lock(&g_btMx);
+        g_clHandle = handle;
+        pthread_mutex_unlock(&g_btMx);
+        const bool ok = most.send(m);
+        printf("[BT] call link: no phone is the car's telephone: ..:%02x:%02x BTDConnectAs 01, request %04X (%d of %d): %s\n",
+               a[4], a[5], handle, link.tries, btstart::kCallMaxTries, ok ? "sent" : "FAILED");
+        break;
+    }
+    }
+}
+
 // 1 only over CarPlay, 0 a phone is connected to the car's telephone, -1 not known (yet)
 int telCpOnly() {
     const int a = g_telConn[1], b = g_telConn[2];
@@ -3642,6 +3797,22 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
 // HMI sends to VideoApp's VideoConnectionMaster / VideoSink when a stock video page opens. Nothing is ever sent.
 unsigned g_traced = 0;
 int g_filter[8], g_filter_n = 0;          // --filter D7,D8: only these FBlocks (plus everything to/from our device)
+// --fkt C31,222,720: only messages with one of these function ids that also pass --filter; those to / from our own device
+// are no exception then. Such a copy only listens (traceOnly, before main).
+unsigned g_fkt[16];
+int g_fkt_n = 0;
+unsigned g_fktSeen[16];
+bool fktList(char* s) {   // false: not 1..16 hex numbers up to FFF, comma separated
+    for (g_fkt_n = 0; g_fkt_n < 16;) {
+        if (!isxdigit((unsigned char)*s)) return false;
+        const unsigned long v = strtoul(s, &s, 16);
+        if (v > 0xFFF) return false;
+        g_fkt[g_fkt_n++] = (unsigned)v;
+        if (!*s) return true;
+        if (*s++ != ',') return false;
+    }
+    return false;
+}
 // --notify CA (2026-12-03, the cluster's lists): a --trace copy subscribes to all properties of these FBlocks (instance
 // 00) at 2020..202F, the head unit's devices (which one hosts an FBlock changes between boots), and unsubscribes at
 // its end. The host then sends us what it sends its other subscribers, e.g. iDrive's HMI the cluster's list (FBlock CA,
@@ -3668,6 +3839,13 @@ void notifyAll(nbt::most::Client& most, bool set) {
 unsigned g_mydev = 0;
 void onTap(const nbt::most::View& m, nbt::most::MsgClass, void*) {
     char line[2048]; int n;   // 600 payload bytes (the cluster's list contents, --notify CA)
+    if (g_fkt_n) {
+        int k = 0, f = 0;
+        while (k < g_fkt_n && g_fkt[k] != m.fkt) ++k;
+        while (f < g_filter_n && g_filter[f] != m.fblock) ++f;
+        if (k == g_fkt_n || (g_filter_n && f == g_filter_n)) return;
+        ++g_fktSeen[k];
+    }
     if (g_filter_n) {
         bool hit = g_mydev && (m.dst == g_mydev || m.src == g_mydev);
         for (int i = 0; i < g_filter_n && !hit; ++i) hit = m.fblock == g_filter[i];
@@ -3760,6 +3938,7 @@ int g_qn = 0;
 long long g_hmiMs = 0;      // the HMI's last list or close to the cluster (a notification to us)
 uint16_t g_hmiDev = 0;      // ... and the device it came from
 bool g_hmiHeard = false;    // any FBlock CA message from the HMI: the subscription works
+std::string g_hmiTexts;     // the rows of its last list, for the log
 bool g_hmiClosed = false;   // that last one closed the HMI's list (its info, format 00; SFGtoha's fork 8536bc5)
 
 void event(int ev, int arg) {
@@ -3778,6 +3957,7 @@ void onKombi(const nbt::most::View& m, void*) {
     pthread_mutex_lock(&g_mx);
     g_hmiMs = nowMs();
     g_hmiDev = m.src;
+    if (m.fkt == kombi::kContent) g_hmiTexts = kombi::contentTexts(m.data, m.len);
     g_hmiClosed = m.fkt == kombi::kInfo && m.len >= 2 && m.data[1] == 0;
     pthread_mutex_unlock(&g_mx);
 }
@@ -3794,6 +3974,7 @@ struct List {
     long long againAt, lateAt;      // sent again then (after the HMI's own list, see step)
     long long againKeyAt;           // a key since againAt was set (the HMI not heard): once more after it
     bool backAfterClose;            // the songs came back after a close of the HMI's: not again until a key
+    bool plain;                     // sent with cluster-plain-letters ("č" as "c", ctext::plainLetters)
 };
 List g_cur;
 uint8_t g_nextId = 0x80;
@@ -3804,6 +3985,8 @@ struct Call { int st, dir; std::string number, name; };
 Call g_call;
 long long g_callPollMs = 0, g_titlePollMs = 0;
 std::string g_title;
+titlewait::Kept g_kept;         // the closed track list's title in the cluster (title_wait.hpp)
+long long g_closedMs = 0;       // our last close
 songs::Queue g_songs;           // kSongs: the queue as read, ...
 unsigned g_songFirst = 0;       // ... the song in the list's first row
 int g_songPlaying = -1;         // ... and the one playing (0-based)
@@ -3867,7 +4050,7 @@ void listFile(bool open) {
         o = b;
         for (size_t i = 0; i < c.rows.size(); ++i) {
             std::vector<uint8_t> u;
-            kombi::putText(u, c.rows[i].text);
+            kombi::putText(u, c.rows[i].text, kombi::kMaxChars, c.plain);
             std::string t;
             for (size_t k = 0; k + 1 < u.size(); k += 2) cscene::utf8(t, (unsigned)(u[k] << 8 | u[k + 1]));
             snprintf(b, sizeof(b), ",%u,%u,%u]", c.rows[i].ct, c.rows[i].tf1, c.rows[i].sym);
@@ -3882,12 +4065,16 @@ void listFile(bool open) {
     }
 }
 
+// "Plain letters in the cluster", read at each list
+bool plainLetters() { return access(rt("cluster-plain-letters").c_str(), F_OK) == 0; }
+
 // the whole list, under a new id, as the HMI: content (transmission type 1), position, info
 void show(nbt::most::Client& most, const char* why) {
     List& c = g_cur;
     c.id = newId();
+    c.plain = plainLetters();
     c.sentMs = nowMs();   // before it goes: a list of the HMI's that comes meanwhile is over it (step sends ours again)
-    send(most, kombi::kContent, kombi::content(c.id, c.rows), 1);
+    send(most, kombi::kContent, kombi::content(c.id, c.rows, c.plain), 1);
     send(most, kombi::kPosition, kombi::position(c.id, (unsigned)c.rows.size(), c.active, c.focus), 0);
     send(most, kombi::kInfo, kombi::info(c.id, c.info), 0);
     listFile(true);
@@ -3915,6 +4102,7 @@ void close(nbt::most::Client& most, const char* why) {
     send(most, kombi::kInfo, kombi::info(id, kombi::closedInfo((uint16_t)g_signal)), 0);
     listFile(false);
     printf("[Cluster] %s closed (%s)\n", kKindName[g_cur.kind], why);
+    g_closedMs = nowMs();
     g_cur.kind = kNone;
 }
 
@@ -4019,9 +4207,13 @@ std::vector<std::string> nowLines() {
 // play / pause signs, car 2026-12-04: ASCII is safe), nothing while playing; /fs/ram3/nbt-aa-media (2 playing,
 // 3 paused) comes from either phone. Beside it the song's place in the queue, "Title 5/25", where one is given
 // (songs::withPlace; CarPlay with a queue only). A change of either redraws the list (step).
+// After a skip from the list "..." until the phone names the new song, not the old one (title_wait.hpp): that looks at the
+// title alone, as the place can change before it.
+titlewait::Wait g_titleWait;
 std::string shownTitle() {
     const std::vector<std::string> l = nowLines();
-    return songs::withPlace((mediaState() == 3 ? "|| " : "") + l[0], songs::place(l[2]));
+    if (titlewait::waiting(g_titleWait, l[0], nowMs())) return titlewait::kText;
+    return songs::withPlace((mediaState() == 3 ? "|| " : "") + l[0], songs::place(l[2]), plainLetters());
 }
 // a track list can be shown: a session runs and its title comes (CarPlay always; Android Auto once the phone has sent
 // a title: before that, and with a phone that sends none, the roller keeps its keys)
@@ -4042,6 +4234,37 @@ void mediaKey(unsigned key, const char* what) {
     if (!key) return;
     wheelKeyLine(key, 1, what);
     wheelKeyLine(key, 0, what);
+}
+
+// next / previous in the track list: the old title goes from it at once; with an HMI that never tells us of its list, whose
+// empty one comes over ours in a moment, when ours is sent after that (step, kAgainMs), so once a key as for any other
+void skipTrack(nbt::most::Client& most, bool next) {
+    titlewait::skipped(g_titleWait, nowLines()[0], next, nowMs());   // before the key: the title of the song left
+    mediaKey(next ? 87 : 88, next ? "CLUSTER_NEXT" : "CLUSTER_PREVIOUS");
+    mediaList(g_cur.focus);
+    if (g_hmiHeard) show(most, "skip");
+}
+
+// no list open: the cluster gets the title of the song playing all the same (title_wait.hpp), as the track list's content
+// and position; without the info message (C01) no list opens. Only with our source playing, no list of the HMI's up and no
+// call on the car's own telephone (its list is iDrive's, step).
+void keepTitle(nbt::most::Client& most, long long hmi, bool hmiFree, long long now) {
+    static long long next = 0;
+    if (g_cur.kind != kNone || now < next) return;
+    next = now + 500;
+    if (!hmiFree || g_lastSource != (int)g_auxSource || callNow() || !trackList() || access("/fs/ram3/nbt-aa-call", F_OK) == 0)
+        return;
+    const std::string t = shownTitle();
+    if (!titlewait::keepDue(g_kept, t, hmi > g_closedMs ? hmi : g_closedMs, now)) return;
+    mediaList(2);
+    g_cur.kind = kNone;
+    const uint8_t id = newId();
+    g_cur.plain = plainLetters();
+    send(most, kombi::kContent, kombi::content(id, g_cur.rows, g_cur.plain), 1);
+    send(most, kombi::kPosition, kombi::position(id, (unsigned)g_cur.rows.size(), 0, g_cur.focus), 0);
+    if (t != g_kept.title) printf("[Cluster] track, no list open: \"%s\" to the cluster (%02X)\n", t.c_str(), id);
+    g_kept.title = t;
+    g_kept.ms = now;
 }
 
 // --- songs ---
@@ -4220,8 +4443,7 @@ void act(nbt::most::Client& most, const std::string& a) {
     else if (a == "redial") { command("redial"); close(most, "redial"); }
     else if (a == "phoneapp") { telPhoneApp("CLUSTER"); close(most, "Phone app"); }
     else if (!a.compare(0, 5, "dial ")) { command(a); close(most, "dialling"); }
-    else if (a == "prev") mediaKey(88, "CLUSTER_PREVIOUS");
-    else if (a == "next") mediaKey(87, "CLUSTER_NEXT");
+    else if (a == "prev" || a == "next") skipTrack(most, a == "next");
     else if (a == "playpause") mediaKey(g_wheelPush, "CLUSTER_PLAY_PAUSE");
     else if (a == "song") songPush();
     else if (a == "avg") {
@@ -4382,6 +4604,8 @@ void step(nbt::most::Client& most) {
     hmi = g_hmiMs;
     heard = g_hmiHeard;
     hmiClosed = g_hmiClosed;
+    const std::string hmiTexts = g_hmiTexts;
+    g_hmiTexts.clear();
     pthread_mutex_unlock(&g_mx);
     const long long now = nowMs();
     static long long hmiSeen = 0;
@@ -4415,6 +4639,10 @@ void step(nbt::most::Client& most) {
         if (q[i].ev != kPhone) key = true;
     }
     if (key) g_cur.backAfterClose = false;
+    // which title the HMI's own list has, next to ours (only then: its phone lists' names stay out of the log)
+    if (g_cur.kind == kMedia && !hmiTexts.empty()) printf("[Cluster] the HMI's own list: %s\n", hmiTexts.c_str());
+    // an HMI that never answers says nothing of its lists: no key of the wheel for 10 s, then none is up
+    keepTitle(most, hmi, heard ? hmiClosed || !hmi : now - g_carKeyMs > 10000, now);
     if (g_cur.kind == kNone) return;
     if (carCall) {   // not closed: that would clear iDrive's
         printf("[Cluster] %s left to iDrive (a call)\n", kKindName[g_cur.kind]);
@@ -4436,7 +4664,7 @@ void step(nbt::most::Client& most) {
         return;
     }
     if (g_cur.until && now >= g_cur.until) { close(most, "time"); return; }
-    if (g_cur.kind == kMedia && now - g_titlePollMs >= 300) {
+    if (g_cur.kind == kMedia && now - g_titlePollMs >= (g_titleWait.until ? 100 : 300)) {
         g_titlePollMs = now;
         const long long keyAgainAt = g_cur.againAt, keyAgainKeyAt = g_cur.againKeyAt;
         if (songList()) {   // the queue came while the track list is up (a new playlist): the songs at once, for their time
@@ -4504,13 +4732,120 @@ bool g_motionOn = false;
 pthread_mutex_t g_motionMx = PTHREAD_MUTEX_INITIALIZER;
 motion::Feed g_motion;
 unsigned g_motionNew = 0;   // kinds heard for the first time, for the main loop's log
+// The speed for Android Auto (wheel_speed.hpp), through the same tap, on unless NBT_CAR_SENSORS=0: written to
+// /fs/ram3/nbt-aa-speed at each new value while an Android Auto session wants it (nbt-aa-speed-want, aa_video_capture.cpp).
+// The parking brake goes to /fs/ram3/nbt-aa-brake (0 / 1) at each change, session or not: the car says it only then.
+bool g_speedOn = false;
+wheelspeed::Feed g_speed = {0, 0, false, false, 0};
 
-void onMotionTap(const nbt::most::View& m, nbt::most::MsgClass c, void*) {
+// ---- the car's own day / night, which the instrument cluster follows (Display > Suggested Appearance > Automatic;
+// day_night.h). FBlock 05 instance 00 C31, op Status, from 3002 to other devices, 1 byte: 1 day, 2 night, 0 no
+// change (car 2026-12-26, F10 with a 6WB). It is "lights on and dark", what the cluster's look follows: day in the light
+// with the low beam on, day at once too when the car's light status says lights off, night again with the lights on while
+// it is dark outside. Sent only when it changes. Always listened to, through the same message tap; the main loop writes
+// NBT_DAY_NIGHT_SIGNAL at each change.
+pthread_mutex_t g_dayNightMx = PTHREAD_MUTEX_INITIALIZER;
+int g_dayNight = 0;   // the last valid one, 0 none yet
+unsigned g_dayAddr = 0;   // the device with FBlock 05 instance 00 (the MOST server's registry), 0 not known; same mutex
+
+void onVehicleTap(const nbt::most::View& m, nbt::most::MsgClass c, void*) {
     if (m.fblock != 0x05 || m.inst != 0x00 || m.op != nbt::most::kOpStatus ||
         (c != nbt::most::kNormal && c != nbt::most::kNoInfo)) return;
+    if (m.fkt == 0xC31 && m.len == 1 && (m.data[0] == 1 || m.data[0] == 2)) {
+        pthread_mutex_lock(&g_dayNightMx);
+        g_dayNight = m.data[0];
+        pthread_mutex_unlock(&g_dayNightMx);
+    }
+    if (!g_motionOn && !g_speedOn) return;
     pthread_mutex_lock(&g_motionMx);
-    if (motion::take(g_motion, m.fkt, m.src, m.dst, m.data, m.len, nowMs())) g_motionNew |= 1u << motion::kindOf(m.fkt);
+    if (g_speedOn) wheelspeed::take(g_speed, m.fkt, m.data, m.len, nowMs());
+    if (g_motionOn && motion::take(g_motion, m.fkt, m.src, m.dst, m.data, m.len, nowMs())) g_motionNew |= 1u << motion::kindOf(m.fkt);
     pthread_mutex_unlock(&g_motionMx);
+}
+
+void dayNightIfNeeded() {
+    static int written = 0;
+    static long long next = 0;
+    pthread_mutex_lock(&g_dayNightMx);
+    const int v = g_dayNight;
+    pthread_mutex_unlock(&g_dayNightMx);
+    if (v == written || nowMs() < next) return;
+    if (!writeWhole(NBT_DAY_NIGHT_SIGNAL, v == 2 ? "2\n" : "1\n")) { next = nowMs() + 5000; return; }   // tried again
+    written = v;
+    printf("[DayNight] MOST 05/00 C31: the car says %s\n", v == 2 ? "night" : "day");
+}
+
+// the registry, for iDrive's screen (onScrInfo) and for the ask below: the client has one info tap
+void onRegistryInfo(uint32_t id, const uint8_t* p, uint32_t len, void* user) {
+    onScrInfo(id, p, len, user);
+    if (id != nbt::most::kAttrRegistry) return;
+    const unsigned addr = dayask::addressOf(p, len, dayask::kKey);
+    if (!addr) return;
+    pthread_mutex_lock(&g_dayNightMx);
+    g_dayAddr = addr;
+    pthread_mutex_unlock(&g_dayNightMx);
+}
+
+// Suggested Appearance on Automatic and no value yet: the car asked for it, three times at most (daynight_ask.hpp). The answer, a
+// Status to our own device, comes through the message tap as the car's own messages do
+void dayAskIfNeeded(nbt::most::Client& most) {
+    static dayask::Ask a;
+    pthread_mutex_lock(&g_dayNightMx);
+    const bool known = g_dayNight != 0;
+    const unsigned addr = g_dayAddr;
+    pthread_mutex_unlock(&g_dayNightMx);
+    const long long now = nowMs();
+    const dayask::Step s = dayask::step(a, most.state() == nbt::most::kUp, g_selfDev, addr, known, now);
+    if (s == dayask::kUsedUp)
+        printf("[DayNight] asked the car %d times, no day / night came: the headlights until it sends one\n", a.asks);
+    if (s != dayask::kReadScheme) return;
+    char scheme[32] = "";
+    if (FILE* f = fopen(NBT_DAY_NIGHT_SCHEME, "r")) {
+        if (!fgets(scheme, sizeof(scheme), f)) scheme[0] = 0;
+        fclose(f);
+    }
+    if (!dayask::ask(a, nbt_day_night(scheme, 0) < 0, now)) return;
+    nbt::most::Msg m;
+    m.txType = 0; m.varTag = 1; m.varVal = 0; m.hdrTag = 0xFFFFu;
+    m.dst = (uint16_t)addr; m.src = g_selfDev; m.fblock = 0x05; m.inst = 0x00; m.fkt = 0xC31; m.opType = nbt::most::kOpGet;
+    const bool ok = most.send(m);
+    printf("[DayNight] asked the car for its day / night (Get 05/00 C31 at %04X): %s\n", addr, ok ? "sent" : "FAILED");
+}
+
+bool ramFile(const char* path, const char* text) {   // whole: a new file, then renamed
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return false;
+    const bool ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+    close(fd);
+    return ok && rename(tmp, path) == 0;
+}
+
+void speedIfNeeded() {
+    static long long next = 0;
+    static bool said = false;
+    static int brake = 0;
+    const long long now = nowMs();
+    if (!g_speedOn || now < next) return;
+    next = now + 100;
+    pthread_mutex_lock(&g_motionMx);
+    const wheelspeed::Feed f = g_speed;
+    g_speed.fresh = false;
+    pthread_mutex_unlock(&g_motionMx);
+    if (f.brake != brake) {
+        if (!brake) printf("[Motion] MOST 05/00: parking brake CB5 is there\n");
+        if (ramFile("/fs/ram3/nbt-aa-brake", f.brake == 2 ? "1\n" : "0\n")) brake = f.brake;
+    }
+    if (!f.fresh) return;
+    if (!said) {
+        said = true;
+        printf("[Motion] MOST 05/00: speed 621 is there\n");
+    }
+    if (access("/fs/ram3/nbt-aa-speed-want", F_OK) != 0) return;
+    char b[48];
+    snprintf(b, sizeof(b), "%lld %ld\n", f.ms, f.mmS);
+    ramFile("/fs/ram3/nbt-aa-speed", b);
 }
 
 void motionIfNeeded() {
@@ -4548,6 +4883,314 @@ void motionIfNeeded() {
     if (ok) rename("/fs/ram3/nbt-aa-motion.new", "/fs/ram3/nbt-aa-motion");
 }
 
+// ---- the car's day / night, dimmer and light messages (daynight_log.hpp), only while the package has the file daynight-log
+// (System > Developer Options). Through the message tap as the wheel counters above: the client's 16 routes are all but
+// used up, and a route of FBlock 05 would add header lines to knob.log with the option off. The DSI thread only notes
+// them; the main loop looks for the file once a second and writes the log and the status file for the menu.
+const char* const kDayFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/daynight-log";
+const char* const kDayLog = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/logs/daynight.log";
+const char* const kDayStatus = "/fs/ram3/nbt-aa-daynight";
+pthread_mutex_t g_dayMx = PTHREAD_MUTEX_INITIALIZER;
+bool g_dayOn = false;   // both under g_dayMx
+daynight::Log g_day;
+
+void onDayTap(const nbt::most::View& m, nbt::most::MsgClass c) {
+    if (m.fblock != 0x05 || m.inst != 0x00 || m.op != nbt::most::kOpStatus || daynight::indexOf(m.fkt) < 0 ||
+        (c != nbt::most::kNormal && c != nbt::most::kNoInfo)) return;
+    pthread_mutex_lock(&g_dayMx);
+    if (g_dayOn) daynight::take(g_day, m.fkt, m.src, m.dst, m.op, m.data, m.len, nowMs());
+    pthread_mutex_unlock(&g_dayMx);
+}
+
+// ---- the climate function block's messages (climate_log.hpp), only while the package has the file climate-log (System >
+// Developer Options > Cluster and car tests), as the day / night ones: through the message tap, no route, no notification
+// asked for, nothing sent; the main loop writes the log and the status file.
+const char* const kClimateFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/climate-log";
+const char* const kClimateLog = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/logs/climate.log";
+const char* const kClimateStatus = "/fs/ram3/nbt-aa-climate";
+pthread_mutex_t g_climateMx = PTHREAD_MUTEX_INITIALIZER;
+volatile bool g_climateOn = false;   // set under g_climateMx; the tap looks without it first: off costs one test
+climate::Log g_climate;              // under g_climateMx
+
+void onClimateTap(const nbt::most::View& m, nbt::most::MsgClass c) {
+    if (!g_climateOn || m.fblock != climate::kFBlock || (c != nbt::most::kNormal && c != nbt::most::kNoInfo)) return;
+    pthread_mutex_lock(&g_climateMx);
+    if (g_climateOn) climate::take(g_climate, m.inst, m.fkt, m.src, m.dst, m.op, m.data, m.len, nowMs());
+    pthread_mutex_unlock(&g_climateMx);
+}
+
+// ---- "Diagnostic read test" (diag_read.hpp; System > Developer Options > Cluster and car tests): the only diagnostic
+// request nbt_knob sends, always the same one, once per press of the button. The plugin writes kDiagPress after its guard
+// (the car stands still); the main loop takes it away and sends; without the file nothing here does anything but keep the
+// registry's device for 06F0. The answer comes through the message tap, looked at only while the request is in flight: no
+// route, no device control, no notification.
+const char* const kDiagPress = "/fs/ram3/nbt-aa-diagread-press";
+const char* const kDiagStatus = "/fs/ram3/nbt-aa-diagread";
+const char* const kDiagLog = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/logs/diag-read.log";
+pthread_mutex_t g_diagMx = PTHREAD_MUTEX_INITIALIZER;
+volatile bool g_diagOn = false;   // in flight; set under g_diagMx, the tap looks without it first
+unsigned g_diagRoute = 0;         // both under g_diagMx
+diagread::Exchange g_diag;
+
+namespace {   // as where it is declared (onScrInfo)
+void diagRegistry(const uint8_t* p, uint32_t len) {   // callback thread
+    const unsigned route = diagread::routeOf(p, len);
+    pthread_mutex_lock(&g_diagMx);
+    g_diagRoute = route;
+    pthread_mutex_unlock(&g_diagMx);
+}
+}
+
+void onDiagTap(const nbt::most::View& m, nbt::most::MsgClass c) {
+    if (!g_diagOn || m.fblock != diagread::kFBlock || m.fkt != diagread::kFkt) return;
+    pthread_mutex_lock(&g_diagMx);
+    diagread::take(g_diag, m, c, nowMs());
+    pthread_mutex_unlock(&g_diagMx);
+}
+
+void onStatusTap(const nbt::most::View& m, nbt::most::MsgClass c, void* user) {   // the client has one message tap
+    onVehicleTap(m, c, user);
+    onDayTap(m, c);
+    onClimateTap(m, c);
+    onDiagTap(m, c);
+}
+
+// main thread, every loop
+void diagReadIfNeeded(nbt::most::Client& most) {
+    static bool stuck = false;
+    std::string out;
+    bool begins = false, news = false;
+    if (!stuck && flagHas(kDiagPress)) {
+        char text[40] = "";
+        if (FILE* f = fopen(kDiagPress, "r")) {
+            const size_t n = fread(text, 1, sizeof(text) - 1, f);
+            text[n] = 0;
+            fclose(f);
+        }
+        if (unlink(kDiagPress) != 0) {   // it would be sent again and again: not once, then
+            if (errno == ENOENT) return;
+            stuck = true;
+            printf("[DiagRead] %s cannot be removed (errno %d): nothing sent, no test until the next start\n", kDiagPress, errno);
+            return;
+        }
+        flagsChanged();
+        const bool up = most.state() == nbt::most::kUp;
+        const unsigned own = most.deviceId();
+        long long press = 0;
+        bool send = false;
+        unsigned route = 0;
+        pthread_mutex_lock(&g_diagMx);
+        const long long now = nowMs();
+        const diagread::Take what = diagread::judge(g_diag, text, now, press);
+        if (what == diagread::kGo) {
+            route = up ? g_diagRoute : 0;
+            send = diagread::begin(g_diag, press, route, own, now);
+            begins = true;
+            g_diagOn = send;   // before the send: the answer may be faster than its return
+        }
+        pthread_mutex_unlock(&g_diagMx);
+        news = begins || what == diagread::kTooSoon;
+        if (what != diagread::kGo)
+            printf("[DiagRead] press %lld not taken: %s\n", press, what == diagread::kTooSoon ? "one is in flight or was just there" :
+                   what == diagread::kOld ? "too old" : "not a press");
+        else if (!send)
+            printf("[DiagRead] press %lld: not sent, link %s, 06/F0 at %04X, own device %04X\n", press,
+                   nbt::most::linkStateName(most.state()), route, own);
+        if (send) {
+            const bool ok = most.send(diagread::request(route, own));   // the one place, once per press
+            pthread_mutex_lock(&g_diagMx);
+            diagread::sent(g_diag, ok, nowMs());
+            pthread_mutex_unlock(&g_diagMx);
+        }
+    }
+    if (!g_diagOn && !news) return;
+    static diagread::Exchange e;   // a copy: written without holding up the DSI thread
+    static diagread::State shown = diagread::kIdle;
+    pthread_mutex_lock(&g_diagMx);
+    diagread::expire(g_diag, nowMs());
+    e = g_diag;
+    g_diag.qn = 0;
+    g_diag.lost = 0;
+    g_diagOn = diagread::inFlight(g_diag);
+    pthread_mutex_unlock(&g_diagMx);
+    const bool ended = !diagread::inFlight(e) && (begins || shown == diagread::kWaiting || shown == diagread::kPending);
+    if (begins || ended || e.qn || e.lost) {
+        if (FILE* f = fopen(kDiagLog, "a")) {
+            fseek(f, 0, SEEK_END);
+            size_t size = (size_t)ftell(f);
+            if (begins) {
+                const time_t s = time(0);
+                struct tm tmv;
+                char d[24] = "";
+                if (localtime_r(&s, &tmv)) strftime(d, sizeof(d), "%Y-%m-%d %H:%M:%S", &tmv);
+                diagread::append(size, diagread::beginLine(e, d), out);
+            }
+            for (int i = 0; i < e.qn; ++i) diagread::append(size, diagread::seenLine(e.q[i]), out);
+            if (e.lost) {
+                char b[80];
+                snprintf(b, sizeof(b), "[diag-read] %u messages not written: too many\n", e.lost);
+                diagread::append(size, b, out);
+            }
+            if (ended) diagread::append(size, diagread::endLine(e), out);
+            fwrite(out.data(), 1, out.size(), f);
+            fclose(f);
+        }
+    }
+    if (ended) printf("[DiagRead] press %lld: %s, code %02X, after %lld ms, %u bytes (logs/diag-read.log)\n", e.press,
+                      diagread::word(e.state), e.code, e.ended - e.began, (unsigned)e.bytes.size());
+    if (!news && e.state == shown) return;
+    shown = e.state;
+    const std::string s = diagread::status(e), tmp = std::string(kDiagStatus) + ".new";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+        if (fclose(f) == 0 && ok) rename(tmp.c_str(), kDiagStatus);
+    }
+}
+
+void dayLogIfNeeded() {
+    static long long look = 0, wrote = 0;
+    static bool on = false;
+    const long long now = nowMs();
+    bool begins = false, ends = false;
+    if (now >= look) {
+        look = now + 1000;
+        const bool want = access(kDayFlag, F_OK) == 0;
+        begins = want && !on;
+        ends = on && !want;
+        on = want;
+    }
+    if (!on && !ends) return;
+    static daynight::Log l;   // a copy: written without holding up the DSI thread
+    pthread_mutex_lock(&g_dayMx);
+    if (begins) daynight::clear(g_day);
+    g_dayOn = on;
+    const bool write = g_day.changed && now - wrote >= 1000;
+    if (g_day.qn || g_day.lost || write || begins) l = g_day;
+    else l.qn = 0, l.lost = 0;
+    g_day.qn = 0;
+    g_day.lost = 0;
+    if (write) g_day.changed = false;
+    pthread_mutex_unlock(&g_dayMx);
+    if (begins || ends || l.qn || l.lost) {
+        if (FILE* f = fopen(kDayLog, "a")) {
+            fseek(f, 0, SEEK_END);
+            size_t size = (size_t)ftell(f);
+            std::string out;
+            char b[80];
+            if (begins) {
+                const time_t s = time(0);
+                struct tm tmv;
+                char d[24] = "";
+                if (localtime_r(&s, &tmv)) strftime(d, sizeof(d), "%Y-%m-%d %H:%M:%S", &tmv);
+                snprintf(b, sizeof(b), "[daynight] logging on, %s, up %lld.%03d\n", d, now / 1000, (int)(now % 1000));
+                daynight::append(size, b, out);
+            }
+            for (int i = 0; i < l.qn; ++i) daynight::append(size, daynight::line(l.q[i]), out);
+            if (l.lost) {
+                snprintf(b, sizeof(b), "[daynight] %u messages not written: too many at once\n", l.lost);
+                daynight::append(size, b, out);
+            }
+            if (ends) daynight::append(size, "[daynight] logging off\n", out);
+            fwrite(out.data(), 1, out.size(), f);
+            fclose(f);
+        }
+    }
+    if (ends) { unlink(kDayStatus); return; }
+    if (!write) return;
+    wrote = now;
+    const std::string s = daynight::status(l, now);
+    const std::string tmp = std::string(kDayStatus) + ".new";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+        if (fclose(f) == 0 && ok) rename(tmp.c_str(), kDayStatus);
+    }
+}
+
+void climateIfNeeded() {   // as dayLogIfNeeded
+    static long long look = 0, wrote = 0;
+    static bool on = false;
+    const long long now = nowMs();
+    bool begins = false, ends = false;
+    if (now >= look) {
+        look = now + 1000;
+        const bool want = access(kClimateFlag, F_OK) == 0;
+        begins = want && !on;
+        ends = on && !want;
+        on = want;
+    }
+    if (!on && !ends) return;
+    static climate::Log l;   // a copy: written without holding up the DSI thread
+    pthread_mutex_lock(&g_climateMx);
+    if (begins) climate::clear(g_climate);
+    g_climateOn = on;
+    const bool write = g_climate.changed && now - wrote >= 1000;
+    if (g_climate.qn || g_climate.lost || write || begins) l = g_climate;
+    else l.qn = 0, l.lost = 0;
+    g_climate.qn = 0;
+    g_climate.lost = 0;
+    if (write) g_climate.changed = false;
+    pthread_mutex_unlock(&g_climateMx);
+    if (begins || ends || l.qn || l.lost) {
+        if (FILE* f = fopen(kClimateLog, "a")) {
+            fseek(f, 0, SEEK_END);
+            size_t size = (size_t)ftell(f);
+            std::string out;
+            char b[80];
+            if (begins) {
+                const time_t s = time(0);
+                struct tm tmv;
+                char d[24] = "";
+                if (localtime_r(&s, &tmv)) strftime(d, sizeof(d), "%Y-%m-%d %H:%M:%S", &tmv);
+                snprintf(b, sizeof(b), "[climate] logging on, %s, up %lld.%03d\n", d, now / 1000, (int)(now % 1000));
+                climate::append(size, b, out);
+            }
+            for (int i = 0; i < l.qn; ++i) climate::append(size, climate::line(l.q[i]), out);
+            if (l.lost) {
+                snprintf(b, sizeof(b), "[climate] %u messages not written: too many at once\n", l.lost);
+                climate::append(size, b, out);
+            }
+            if (ends) climate::append(size, "[climate] logging off\n", out);
+            fwrite(out.data(), 1, out.size(), f);
+            fclose(f);
+        }
+    }
+    if (ends) { unlink(kClimateStatus); return; }
+    if (!write) return;
+    wrote = now;
+    const std::string s = climate::status(l, now);
+    const std::string tmp = std::string(kClimateStatus) + ".new";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+        if (fclose(f) == 0 && ok) rename(tmp.c_str(), kClimateStatus);
+    }
+}
+
+// --trace --fkt (without --notify / --send): the message tap and nothing else. No route, no key handling, none of the
+// files the running nbt_knob keeps, no notification asked of the source master: nothing is sent.
+int traceOnly(long seconds) {
+    static nbt::most::Client most;
+    if (!most.setTap(&onTap, NULL) || !most.start("NBTPROJ_KNOB")) return 3;
+    printf("nbt_knob: listening only, function ids");
+    for (int i = 0; i < g_fkt_n; ++i) printf(" %03X", g_fkt[i]);
+    printf("%s\n", seconds ? "" : ", until SIGTERM");
+    const long long t0 = nowMs();
+    long last = 0;
+    while (!g_stop) {
+        usleep(100000);
+        const long el = (long)((nowMs() - t0) / 1000);
+        if (seconds && el >= seconds) break;
+        if (el - last >= 30) {
+            last = el;
+            printf("[Knob] t=%lds link=%s traced=%u\n", el, nbt::most::linkStateName(most.state()), g_traced);
+        }
+    }
+    printf("nbt_knob: end link=%s traced=%u:", nbt::most::linkStateName(most.state()), g_traced);
+    for (int i = 0; i < g_fkt_n; ++i) printf(" %03X=%u", g_fkt[i], g_fktSeen[i]);
+    printf("\n");
+    fflush(stdout);
+    _exit(0);   // as main's end
+}
+
 int main(int argc, char** argv) {
     long seconds = 0;
     bool trace = false;
@@ -4560,6 +5203,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
             char* s = argv[++i];
             while (*s && g_filter_n < 8) { g_filter[g_filter_n++] = (int)strtoul(s, &s, 16); if (*s == ',') ++s; else break; }
+        }
+        else if (!strcmp(argv[i], "--fkt") && i + 1 < argc) {
+            if (!fktList(argv[++i])) { fprintf(stderr, "--fkt: 1 to 16 function ids in hex, comma separated\n"); return 2; }
         }
         else if (!strcmp(argv[i], "--send") && i + 1 < argc) {
             unsigned v[9]; char hex[400] = "";
@@ -4577,14 +5223,16 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atol(argv[++i]);
         else if (!strcmp(argv[i], "--fifo") && i + 1 < argc) g_fifo = argv[++i];
-        else { fprintf(stderr, "usage: %s --probe | [--seconds N] [--fifo /fs/ram3/...]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s --probe | [--trace [--filter D7,D8] [--fkt C31,222]] [--seconds N] [--fifo /fs/ram3/...]\n", argv[0]); return 2; }
     }
     if (strncmp(g_fifo, "/fs/ram3/", 9) || strstr(g_fifo, "..") || seconds < 0) return 2;
+    if (g_fkt_n && !trace) { fprintf(stderr, "--fkt needs --trace\n"); return 2; }
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_stamp = !trace;
     signal(SIGTERM, onSignal);
     signal(SIGINT, onSignal);
     signal(SIGPIPE, SIG_IGN);
+    if (g_fkt_n && !g_notify_n && sends.empty()) return traceOnly(seconds);
     // The user's mapping: only BACK of the hard keys goes to the phone (unless overridden in the environment).
     setenv("NBT_KEY_MENU", "0", 0);
     setenv("NBT_KEY_OPTIONS", "0", 0);
@@ -4649,6 +5297,9 @@ int main(int argc, char** argv) {
         printf("[Knob] no room for the Bluetooth result route\n");
         g_btAudio = false;
     }
+    const char* calls = getenv("NBT_AA_CALLS");
+    const bool callLink = !trace && g_btAudio && !(calls && !strcmp(calls, "0")) &&
+                          access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/aa-call-link", F_OK) == 0;   // callLinkIfNeeded
     if (g_btAudio && readBtAddr(kBtRestore, g_btOnAddr, &g_btOnSel)) {   // Audio may still be off from before
         g_btOn = true;
         {
@@ -4700,13 +5351,23 @@ int main(int argc, char** argv) {
     if (!trace) unlink("/fs/ram3/nbt-aa-call");
     if (trace && !most.setTap(&onTap, NULL)) return 3;
     if (const char* v = getenv("NBT_CAR_GPS")) g_motionOn = !trace && !strcmp(v, "1");
-    if (g_motionOn && !most.setTap(&onMotionTap, NULL)) {
-        g_motionOn = false;
-        printf("[Motion] no message tap: no wheel counters or yaw rate for CarPlay\n");
+    const char* sensors = getenv("NBT_CAR_SENSORS");
+    g_speedOn = !trace && !(sensors && !strcmp(sensors, "0"));
+    if (!trace && !most.setTap(&onStatusTap, NULL) && (g_motionOn || g_speedOn)) {
+        g_motionOn = g_speedOn = false;
+        printf("[Motion] no message tap: no wheel counters or yaw rate for CarPlay, no wheel speed for Android Auto\n");
+    }
+    if (!trace) {
+        unlink(kDayStatus);   // a copy's before this one
+        dayLogIfNeeded();   // with the option on: before the first message
+        unlink(kClimateStatus);
+        climateIfNeeded();
+        unlink(kDiagPress);    // a press before this start is not sent
+        unlink(kDiagStatus);
     }
     // iDrive's current screen, for the redirected keys (see g_scr)
     if (!trace && (!most.addRoute(0xCF, nbt::most::kAny, nbt::most::kAny, nbt::most::kAny, &onScrStatus, NULL) ||
-                   !most.setInfoTap(&onScrInfo, NULL)))
+                   !most.setInfoTap(&onRegistryInfo, NULL)))
         printf("[Redirect] no room for iDrive's screen (HMIControl): the redirect goes without it\n");
     if (!most.start("NBTPROJ_KNOB")) return 3;
     printf("nbt_knob: observing the iDrive controller, forwarding to %s%s\n", g_fifo, seconds ? "" : " until SIGTERM");
@@ -4796,6 +5457,7 @@ int main(int argc, char** argv) {
         if (!trace && g_btAudio) btWaitIfNeeded();
         if (!trace && g_btAudio) btEnsureIfNeeded(most);
         if (!trace && g_btAudio) btCdIfNeeded(most);
+        if (callLink) callLinkIfNeeded(most);
         if (!trace && g_btAudio && g_telMode) btOwnIfNeeded(most);
         siriMicIfNeeded();
         if (g_telMode) telIfNeeded();
@@ -4803,6 +5465,9 @@ int main(int argc, char** argv) {
         if (!trace) callSourceIfNeeded(most);
         callIfNeeded();
         motionIfNeeded();
+        if (!trace) { dayNightIfNeeded(); dayAskIfNeeded(most); }
+        if (!trace) { dayLogIfNeeded(); climateIfNeeded(); diagReadIfNeeded(most); }
+        speedIfNeeded();
         clock_gettime(CLOCK_MONOTONIC, &t);
         long el = (long)(t.tv_sec - t0.tv_sec);
         if (seconds && el >= seconds) break;

@@ -28,14 +28,22 @@
 #include "call_cover.hpp"
 #include "vehicle_feed.hpp"
 #include "dr_page.hpp"
+#include "chartest_page.hpp"
+#include "daynight_page.hpp"
+#include "climate_page.hpp"
+#include "diag_page.hpp"
+#include "crypto_page.hpp"
+#include "load_page.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
 #include "lum_probe.hpp"
 #include "coding_row.hpp"
 #include "../carplay/nbt_keygen.h"
 #include "../wifi/vin7.h"
+#include "../android_auto/day_night.h"
 #include "settings.hpp"
 #include "devices.hpp"
+#include "status_page.hpp"
 #include "rules_patch.hpp"
 #include <fcntl.h>
 #include <errno.h>
@@ -208,9 +216,13 @@ const char* const kStepFile="/fs/ram3/nbt-aa-step";
 //       MEDIA, TEL, NAV, the controller's long press: nbt_knob; see redirectJump), BMW app should (76,
 //       bmw-app)
 //     Navigation (58): Show directions in cluster / HUD (no cluster-nav-off), Show speed limit (decoder.speedlimit),
+//       Arrival time and distance in the cluster (cluster-arrival: the Android Auto session adds the destination's metres
+//       to nav.state beside its seconds and nbt_cluster sends them with the cluster's clock to its on-board computer),
+//       Plain letters in the cluster (cluster-plain-letters: nbt_cluster's streets and nbt_knob's lists, "č" as "c"),
 //       the car's GPS (car-gps-on, see CdsSubscribe; after a reboot), Dead reckoning (61, see kDrState)
-//     System (42): Developer Options (77: Logging, 56; the web server, web-server: web-server.sh of the slot starts
-//       nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
+//     System (42): Developer Options (77: Logging, 56; Status, 90, and its Performance, 91, with measure-perf; Cluster and
+//       car tests, 79, see kTestsButton; the web server,
+//       web-server: web-server.sh of the slot starts nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
 //       kDpi; rounded corners; Favourites first), Reset (44: every setting to its default, no device used),
 //       Reboot (33 / 34), About (52: the slots, Reboot and use slot B / A, 53)
 //   A row with a value is a list of one row, drawn as two plain columns (no rule of ours); its push opens
@@ -263,9 +275,10 @@ const unsigned kSettingsState=40, kSystemState=42, kResetState=44;
 const unsigned kPageBit=1024;
 const struct { unsigned state; const char* name; } kPages[]={{65,"connections focus"},{66,"display focus"},{67,"sound focus"},
     {68,"interaction focus"},{58,"navigation focus"},{77,"developer options focus"},{74,"overlay focus"},{70,"usb devices focus"},
-    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"}};
+    {73,"manage usb devices focus"},{71,"wireless devices focus"},{50,"forward buttons focus"},{78,"overlay info focus"},
+    {79,"cluster and car tests focus"}};
 const int kPageCount=sizeof(kPages)/sizeof(kPages[0]);
-const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6;
+const unsigned kUsbPageBit=kPageBit<<7, kForgetPageBit=kPageBit<<8, kBtPageBit=kPageBit<<9, kForwardPageBit=kPageBit<<10, kOverlayPageBit=kPageBit<<6, kTestsPageBit=kPageBit<<12;
 // The ticks of the lists: iDrive's own checkbox pictures (PreinstImageID), and the check mark of a selection page's
 // chosen option with its empty picture. rulesLink() reads them from the car's widget file by the widgets' names
 // (rulespatch::tickPictures: checkablebutton2d, selectionlist2d); no number of ours (owner 2026-12-23). 0: none.
@@ -295,6 +308,15 @@ const unsigned kUninstallState=45, kUninstallNo=4474;
 // Free text, English only. Read at each focus of the page and after each tick, nothing in the background.
 const unsigned kLogState=56, kLogLine[4]={1094,1095,1096,1097};
 
+// Developer Options > Status (page 90) and its button Performance (91): grey lines of what our programs say they are doing,
+// and of nbt_perf's numbers (status_page.hpp), read every second while the page has the focus: a few small files in RAM.
+// "Measure performance" (measure-perf in the package, off by default): nbt_perf runs while that file is there. The tick
+// starts it, boot.sh at the next start; it ends by itself. One that runs already goes on, the new one ends.
+void perfStart() {
+    if(flagSet(kFlagMeasure)&&!runSlotProgram("nbt_perf","","/dev/null","/dev/null"))
+        plog("measure performance: its program could not be started",0);
+}
+
 // Navigation > Dead reckoning (page 61, user 2026-12-15): what CarPlay's location learned of the car's wheels and yaw rate,
 // or how far the learning is (dr_page.hpp), read every 500 ms while the page has the focus; "Reset dead reckoning
 // learning" (page 62 asks): the kept file goes, and a running nbt_carplay forgets it too (kDrReset; without one the
@@ -306,6 +328,24 @@ const char* const kDrReset="/fs/ram3/nbt-aa-dr-reset";
 const char* const kDrKept="carplay/wheel-scale";           // in the package
 const char* const kDrLive="/fs/ram3/nbt-aa-location-status";   // nbt_carplay, every 10 s while it runs
 enum { kTxtUseSlotA=150, kTxtUseSlotB=151, kTxtAskSlotA=152, kTxtAskSlotB=153 };   // make_aa_entry_resources.py
+// Developer Options > Cluster and car tests (page 79): "Start cluster character test" asks nbt_cluster for its numbered
+// lines (chartest_page.hpp: the web page's demo file, with another number at every press), the grey line under it says
+// how far they are. "Log the car's day / night messages" (daynight-log, nbt_knob, live) and under it, only while it is
+// ticked, the last of the car's day / night, dimmer and light messages (daynight_page.hpp). "Log the car's climate
+// messages" (climate-log) likewise: nbt_knob logs the climate function block, the plugin the car data names of the climate
+// (climatePoll), and the lines say how many came and the current values' numbers (climate_page.hpp). "Diagnostic read test"
+// asks nbt_knob for its one fixed identification read of the engine unit, only with the car standing (diag_page.hpp), the two
+// lines under it say what came of it. "Encryption speed test" starts the slot's nbt_cryptotest (crypto_page.hpp), the two
+// lines under it show its result. "CPU load 1 s" and "CPU load 5 s" start the slot's nbt_loadtest, only standing in P and more
+// (load_page.hpp), the two lines between them say how it ended. The files are read every 500 ms while the page has the focus.
+const unsigned kTestsButton=4483, kDiagButton=4491, kCryptoButton=4511, kLoad1Button=4520, kLoad5Button=4522,
+               kClimateLine=1+daynight::kLines, kDiagLine=kClimateLine+climate::kLines, kCryptoLine=kDiagLine+diagpage::kLines,
+               kLoadLine=kCryptoLine+cryptopage::kLines, kTestsLines=kLoadLine+loadpage::kLines;
+const unsigned kTestsLine[kTestsLines]={5020,5021,5022,5023,5024,5025,5026,5029,5030,5027,5028,5036,5037,5038,5039},
+               kTestsModel[kTestsLines]={6080,6081,6082,6083,6084,6085,6086,6089,6090,6087,6088,6098,6102,6105,6106};
+diagpage::Last g_diagLast={diagpage::kNone,0,0};   // the button's last press
+cryptopage::Last g_cryptoLast={cryptopage::kNone,0,0};   // the speed test button's last press
+loadpage::Last g_loadLast={loadpage::kNone,0,0,false};   // the CPU load buttons' last press
 char g_aboutSlot=0;     // the slot About's button offers: set at About's focus
 char g_pendingSlot=0;   // "Reboot and use slot B / A": set by page 53's focus, cleared by page 33's (plain Reboot)
 bool g_pendingUninstall=false;   // "Uninstall": set by page 45's focus, consumed by page 34's reboot focus
@@ -594,7 +634,8 @@ bool onGear(void*,const bmw::BasicString<unsigned short>& v){
 // Night mode (user 2026-11-17: Waze stayed white at night): the core advertises the NIGHT_MODE sensor but nothing fed it,
 // so the phone always got day. NBT-AAD's vehicle.dayNightChangeOver answers '{"error":400}' on this NBT: HmiMain3D's CDS
 // table has no day/night property (car 2026-11-17). controls.headlights ('{"headlights":%d}') is used instead and goes
-// to /fs/ram3/nbt-aa-headlights: headlights on = night (for the phones: nightPoll).
+// to /fs/ram3/nbt-aa-headlights: headlights on = night (for the phones: nightPoll). The day / night the cluster follows is on
+// the MOST bus alone: nbt_knob hears it (day_night.h).
 // CDS vehicle.VIN: its last 7 characters for nbt_wifi's access point, named "BMW " and the last 5 of them (vin7.h); the VIN itself is neither kept
 // nor logged
 bool onVin(void*,const bmw::BasicString<unsigned short>& v){
@@ -677,21 +718,42 @@ bool onKeyPosition(void*,const bmw::BasicString<unsigned short>& v){
     if(off&&!wasOff){g_keyOffMs=now_ms();switchOffMenu();}
     wasOff=off;
     return true;}
-// The phones' day / night: the headlights', but "off" has to stand for 2 s with the ignition on. The ignition takes the
+// The phones' day / night with Suggested Appearance on Automatic (day_night.h): the car's own signal, the headlights while
+// that is not known, but "day" after "night" has to stand for 2 s with the ignition on, whichever says it. The ignition takes the
 // lights with it, 0.1 s before or after its own keyPosition, and at night the phone turned white with the driver still in
 // the car (JayJay3071/nbt-android-auto#262, car 2026-12-18); at the next start they came on up to 1.2 s after it. nbt_cluster
-// reads the lights themselves: it draws everything again when they change.
-int g_lights=-1,g_night=-1;   // the car's last value, the phones'
-long long g_lightsMs=0;
+// reads the lights and the signal themselves: it draws everything again when they change.
+int g_lights=-1,g_signal=-1;    // the headlights, the car's signal (1 night); -1 not known
+int g_dayNight=-1,g_night=-1;   // what they say together, what the phones have
+long long g_dayNightMs=0;
 void nightPoll(){
     const long long now=now_ms();
-    if(g_lights==g_night||(g_night>0&&!g_lights&&(!g_keyRunning||now-g_lightsMs<2000||now-g_lastPowerChangeMs<2000)))return;
-    if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",g_lights);fclose(f);g_night=g_lights;}
+    if(g_dayNight==g_night||nbt_day_night_waits(g_night,g_dayNight,g_keyRunning,now-g_dayNightMs,now-g_lastPowerChangeMs))return;
+    if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",g_dayNight);fclose(f);g_night=g_dayNight;}
+}
+void nightValue(){   // one of the two came
+    g_dayNight=nbt_day_night_by_car(g_signal,g_lights);g_dayNightMs=now_ms();
+    nightPoll();
+}
+// the signal's file, once a second; every turn (250 ms) while a "day" waits: "night" may be back just before its 2 s
+void signalPoll(){
+    static long long next=0;
+    const long long now=now_ms();
+    if(g_dayNight==g_night&&now<next)return;
+    next=now+1000;
+    char b[8];
+    const int fd=open(NBT_DAY_NIGHT_SIGNAL,O_RDONLY);
+    if(fd<0)return;
+    const int n=(int)read(fd,b,sizeof(b)-1);
+    close(fd);
+    b[n>0?n:0]=0;
+    const int v=nbt_day_night_signal(b);
+    if(v>=0&&v!=g_signal){g_signal=v;nightValue();}
 }
 bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){
     cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);
     char text[160];cdsText(v,text,sizeof(text));
-    if(strstr(text,"\"headlights\":")){g_lights=carNumber(text);g_lightsMs=now_ms();nightPoll();}
+    if(strstr(text,"\"headlights\":")){g_lights=carNumber(text);nightValue();}
     return true;
 }
 bool onHmiDisplay(void*,const bmw::BasicString<unsigned short>& v){
@@ -1024,6 +1086,107 @@ public:
     }
 };
 CdsSubscribe g_cds;
+// "Log the car's climate messages" (Developer Options > Cluster and car tests, climate-log; off by default): the car data
+// names of the climate (climate_cds.hpp), each new value a line in the package's logs/climate-cds.log. Only asked for,
+// nothing is set; iDrive may read a value from the climate control for it (its own request). climatePoll looks at the box
+// once a second in TargetPoll, a posted runnable as CdsSubscribe is: the values come through the same queue, one after the
+// other, so a name can be added at any time, not only at the start, and the box works at once. The guard (kTrying) and why
+// the names stay asked for with the box unticked: climate_cds.hpp. g_climateMu for destroy(), which comes from elsewhere;
+// not held while the names are asked for.
+climate::Guard g_climateGuard;
+climate::Feed g_climate;
+bool g_climateOn=false;
+pthread_mutex_t g_climateMu=PTHREAD_MUTEX_INITIALIZER;
+template<int I> bool onClimate(void*,const bmw::BasicString<unsigned short>& v){
+    char text[climate::kText];cdsText(v,text,sizeof(text));
+    pthread_mutex_lock(&g_climateMu);
+    climate::take(g_climate,I,text,g_climateOn,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    return true;
+}
+bool (*const kClimateFns[climate::kNames])(void*,const bmw::BasicString<unsigned short>&)={&onClimate<0>,&onClimate<1>,
+    &onClimate<2>,&onClimate<3>,&onClimate<4>,&onClimate<5>,&onClimate<6>,&onClimate<7>,&onClimate<8>,&onClimate<9>,&onClimate<10>};
+// the guard's file, on the storage before anything is asked for
+bool climateMark(){
+    char path[128];pkgPath(climate::kTrying,path,sizeof(path));
+    const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return false;
+    const bool ok=write(fd,"1\n",2)==2&&fsync(fd)==0;
+    close(fd);
+    if(!ok)unlink(path);
+    else sync();   // its folder's entry too, as aa_loader.c's mark
+    return ok;
+}
+void climateUnmark(){char path[128];pkgPath(climate::kTrying,path,sizeof(path));unlink(path);}
+// with g_climateMu held: the lines kept since the last time (no logs folder yet: they wait)
+void climateWrite(){
+    if(!g_climate.n&&!g_climate.lost)return;
+    char path[128];pkgPath(climate::kCdsLog,path,sizeof(path));
+    const int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0644);
+    if(fd<0)return;
+    struct stat st;
+    if(fstat(fd,&st)==0&&climate::pack(g_climate,st.st_size)&&write(fd,g_climate.buf,g_climate.n)<0){}
+    g_climate.n=0;
+    close(fd);
+}
+// the box as it is now; app 0: it was just unticked, only that
+void climateStep(bmw::PluginApp* app){
+    const bool ticked=flagSet(kFlagClimateLog);
+    if(ticked&&!app)return;
+    char path[128];pkgPath(climate::kTrying,path,sizeof(path));
+    pthread_mutex_lock(&g_climateMu);
+    const climate::Act act=climate::step(g_climateGuard,ticked,g_climateGuard.state==climate::kStart&&access(path,F_OK)==0,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    if(act==climate::kRemoveFile||act==climate::kRemoveOld)climateUnmark();
+    if(act==climate::kSayBlocked)plog("climate log: the last try to get the car data did not finish, not tried again until the box is unticked and ticked",0);
+    const bool marked=act==climate::kSubscribe&&climateMark();
+    const int why=errno;
+    pthread_mutex_lock(&g_climateMu);
+    if(act==climate::kSubscribe&&!marked)g_climateGuard.state=climate::kNoFile;
+    const bool on=ticked&&climate::subscribed(g_climateGuard);
+    if(on&&!g_climateOn){   // before the names: the first values may come at once
+        const time_t s=time(0);
+        struct tm tmv;
+        char d[24]="";
+        if(localtime_r(&s,&tmv))strftime(d,sizeof(d),"%Y-%m-%d %H:%M:%S",&tmv);
+        climate::begin(g_climate,d,now_ms());
+    }
+    if(!on&&g_climateOn&&!climate::add(g_climate,"[climate] car data off\n"))++g_climate.lost;
+    g_climateOn=on;
+    climateWrite();
+    pthread_mutex_unlock(&g_climateMu);
+    if(act!=climate::kSubscribe)return;
+    if(!marked){plog("climate log: no guard file, the car data is not asked for; errno",why);return;}
+    plog("climate log: asking for the car data, names",(int)climate::kNames);
+    for(int i=0;i<climate::kNames;++i){
+        bmw::BasicString<char> t(climate::kName[i]);
+        bmw::CdsDelegate dt={app,kClimateFns[i]};
+        app->cdsAddPropertyChangedEventHandler(t,0,dt);
+    }
+    pthread_mutex_lock(&g_climateMu);
+    climate::asked(g_climateGuard,now_ms());
+    pthread_mutex_unlock(&g_climateMu);
+    plog("climate log: CDS handlers registered",0);
+}
+void climatePoll(bmw::PluginApp* app){
+    static long long next=0;
+    const long long now=now_ms();
+    if(now<next||!g_cds.registered)return;   // after the others, at the start
+    next=now+1000;
+    climateStep(app);
+}
+// destroy(): an orderly end, so the guard's file goes too
+void climateStop(bmw::PluginApp* app){
+    pthread_mutex_lock(&g_climateMu);
+    const bool names=climate::subscribed(g_climateGuard), mark=g_climateGuard.state==climate::kTry;
+    climateWrite();
+    g_climateOn=false;
+    memset(&g_climateGuard,0,sizeof(g_climateGuard));
+    memset(&g_climate,0,sizeof(g_climate));
+    pthread_mutex_unlock(&g_climateMu);
+    for(int i=0;app&&names&&i<climate::kNames;++i){bmw::BasicString<char> t(climate::kName[i]);app->cdsRemovePropertyChangedEventHandler(t);}
+    if(mark)climateUnmark();
+}
 // HMI thread, every 250 ms once started: titles and texts by the phone, show requests
 class TargetPoll : public bmw::Runnable {
 public:
@@ -1071,9 +1234,12 @@ public:
     long long behindOffMs;   // behind() ends then
     bool behindArrival;      // behind() since our page came on the screen from another one, not since a popup over it
     unsigned focusMask, visibleMask, menuMask;   // menuMask: our menu pages with the focus (2 settings, 4 system, 8 reset, 16 about, 64 logging,
+                                                 // 128 status, 256 performance,
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
     unsigned shownText, shownListenText, shownTitle; int shownBox[kBoxCount], shownListen, shownListenEnabled;
+    char shownStatus[2][statuspage::kLines][statuspage::kWidth]; long long statusMs;   // pages 90 and 91: their lines as last set, when
     char shownDr[drpage::kLines][drpage::kWidth]; int shownDrReset;   // page 61's lines as last set (-1: not yet)
+    char shownTests[kTestsLines][daynight::kWidth];   // page 79's lines as last set
     char shownStep[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
     long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
     Checker checker;
@@ -1086,8 +1252,10 @@ public:
     Entry():app(0),stopping(false),polling(false),running(false),linesOff(0),arriving(0),behindOffMs(0),behindArrival(false),focusMask(0),visibleMask(0),menuMask(0),
             shownText(0),shownListenText(0),shownTitle(0),shownListen(-1),shownListenEnabled(-1),shownStepping(-1),window(0),holds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
+        memset(shownStatus,0,sizeof(shownStatus));statusMs=0;
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
         shownStep[0]=0;
+        memset(shownTests,0,sizeof(shownTests));
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
         for(int i=0;i<kBoxCount;++i){shownBox[i]=-1;boxSlots[i].e=this;boxSlots[i].i=i;}
         for(int c=0;c<kChoiceCount;++c){shownChoice[c]=shownRow[c]=-1;rowSlots[c].e=this;rowSlots[c].c=c;}
@@ -1192,7 +1360,9 @@ public:
             app->setProperty(kListenButton,kPropEnabled,en?*yes:*no);
             shownListenEnabled=en;
         }
+        if(menuMask&(128|256))statusModels((menuMask&256)!=0,force);
         if(menuMask&512)drModels(force);
+        if(menuMask&kTestsPageBit)testsModels(force);
         if(menuMask&kUsbPageBit)usbRows(false,force);
         if(menuMask&kForgetPageBit)usbRows(true,force);
         if(menuMask&kBtPageBit)btRows(force);
@@ -1307,6 +1477,24 @@ public:
         if(fd>=0)close(fd);
         out[n>0?n:0]=0;
     }
+    // Status and Performance: their lines, each only when it changed; into the log as the page opens
+    void statusModels(bool perf,bool force) {
+        char line[statuspage::kLines][statuspage::kWidth];
+        const long long tm=now_ms();
+        if(!force&&tm-statusMs<900)return;   // the models are looked at every 500 ms
+        statusMs=tm;
+        if(perf)statuspage::perfLines(line); else statuspage::statusLines(g_slot,line);
+        static bmw::Parcel* yes=new bmw::Parcel(true);
+        static bmw::Parcel* no=new bmw::Parcel(false);
+        for(int i=0;i<statuspage::kLines;++i){
+            char* const shown=shownStatus[perf][i];
+            if(!force&&!strcmp(line[i],shown))continue;
+            app->updateModel((perf?statuspage::kPerfModel:statuspage::kModel)+i,line[i]);
+            if(force||!line[i][0]!=!shown[0])app->setProperty((perf?statuspage::kPerfLine:statuspage::kLine)+i,kPropVisible,line[i][0]?*yes:*no);
+            strcpy(shown,line[i]);
+            if(force&&line[i][0])plog(line[i],0);
+        }
+    }
     // Dead reckoning: its lines, each only when it changed (see kDrState)
     void drModels(bool force) {
         char ram[1200],kept[300],path[128],line[drpage::kLines][drpage::kWidth];
@@ -1330,6 +1518,144 @@ public:
         if(force||reset!=shownDrReset)app->setProperty(kDrButton,kPropEnabled,reset?*yes:*no);
         shownDrReset=reset;
     }
+    // Cluster and car tests: its lines, each only when it changed; the empty ones (their box not ticked) are hidden
+    void testsModels(bool force) {
+        char text[1200],line[kTestsLines][daynight::kWidth];
+        memset(line,0,sizeof(line));
+        smallText(chartest::kStatus,text,sizeof(text));
+        chartest::label(text,line[0],sizeof(line[0]));
+        if(flagSet(kFlagDayNightLog)){
+            smallText(daynight::kStatus,text,sizeof(text));
+            daynight::lines(text,mono_s(),line+1);
+        }
+        if(flagSet(kFlagClimateLog)){
+            smallText(climate::kStatus,text,sizeof(text));
+            pthread_mutex_lock(&g_climateMu);
+            climate::lines(text,mono_s(),g_climateGuard.state,g_climate,g_trip[3]/*sensors.temperatureExterior*/,line+kClimateLine);
+            pthread_mutex_unlock(&g_climateMu);
+        }
+        smallText(diagpage::kStatus,text,sizeof(text));
+        diagpage::lines(text,g_diagLast,now_ms(),line+kDiagLine);
+        smallText(cryptopage::kStatus,text,sizeof(text));
+        cryptopage::lines(text,g_cryptoLast,now_ms(),line+kCryptoLine);
+        smallText(loadpage::kStatus,text,sizeof(text));
+        loadpage::lines(text,g_loadLast,now_ms(),line+kLoadLine);
+        static bmw::Parcel* yes=new bmw::Parcel(true);
+        static bmw::Parcel* no=new bmw::Parcel(false);
+        for(unsigned i=0;i<kTestsLines;++i){
+            if(!force&&!strcmp(line[i],shownTests[i]))continue;
+            app->updateModel(kTestsModel[i],line[i]);
+            if(force||!line[i][0]!=!shownTests[i][0])app->setProperty(kTestsLine[i],kPropVisible,line[i][0]?*yes:*no);
+            strcpy(shownTests[i],line[i]);
+            if(i==0)plog(line[i],0);   // not the others: their ages change all the time
+        }
+    }
+    // "Start cluster character test": the request, whole or not at all (one press per 300 ms)
+    static bool testsAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kTestsButton);return true;}
+        e->lastBoxMs=tm;
+        char text[64],tmp[64];
+        const int n=chartest::request(tm,text,sizeof(text));
+        snprintf(tmp,sizeof(tmp),"%s.tmp",chartest::kRequest);
+        const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+        bool ok=false;
+        if(fd>=0){
+            ok=n>0&&write(fd,text,(size_t)n)==n;
+            close(fd);
+            ok=ok&&rename(tmp,chartest::kRequest)==0;
+            if(!ok)unlink(tmp);
+        }
+        plog("cluster character test requested, written",ok?1:0);
+        return true;
+    }
+    // "Diagnostic read test": the press is written for nbt_knob only with the car's speed known and 0 (diag_page.hpp)
+    static bool diagAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kDiagButton);return true;}
+        e->lastBoxMs=tm;
+        if(!diagpage::press(g_diagLast,g_trip[6]/*driving.speedActual*/,tm)){
+            plog("diagnostic read test: not asked for (1 speed not known, 2 moving, 3 too soon)",g_diagLast.what);
+            return true;
+        }
+        char text[40],tmp[64];
+        const int n=diagpage::request(tm,text,sizeof(text));
+        snprintf(tmp,sizeof(tmp),"%s.new",diagpage::kRequest);
+        const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+        bool ok=false;
+        if(fd>=0){
+            ok=n>0&&write(fd,text,(size_t)n)==n;
+            close(fd);
+            ok=ok&&rename(tmp,diagpage::kRequest)==0;
+            if(!ok)unlink(tmp);
+        }
+        if(!ok)g_diagLast.what=diagpage::kNotWritten;
+        plog("diagnostic read test asked for, written",ok?1:0);
+        return true;
+    }
+    // "Encryption speed test": the slot's nbt_cryptotest, not while one runs (crypto_page.hpp)
+    static bool cryptoAction(void* self,const bmw::Parcel&) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)kCryptoButton);return true;}
+        e->lastBoxMs=tm;
+        char text[200],tool[160];
+        smallText(cryptopage::kStatus,text,sizeof(text));
+        if(!cryptopage::press(g_cryptoLast,text,tm)){
+            plog("encryption speed test: not started (1 one is running, 2 too soon)",g_cryptoLast.what);
+            return true;
+        }
+        slotPath(cryptopage::kProgram,tool,sizeof(tool));
+        if(access(tool,X_OK)!=0){
+            cryptopage::notStarted(g_cryptoLast,cryptopage::kMissing);
+            plog("encryption speed test: nbt_cryptotest is not in this package",0);
+            return true;
+        }
+        const bool ok=runSlotProgram(cryptopage::kProgram,"",cryptopage::kLog,"/dev/null");
+        if(!ok)cryptopage::notStarted(g_cryptoLast,cryptopage::kNotStarted);
+        plog("encryption speed test asked for, started",ok?1:0);
+        return true;
+    }
+    // a call on: 1, none: 0, -1 not known. communication.currentCallInfo does not change during one (see kCall), so by
+    // nbt_knob's flag for the car's telephone and nbt_carplay's for the iPhone's own calls. They count as "none" only while
+    // the service runs and nbt_knob has seen the car's table of connections, the calls among them (kSourceFile there)
+    static int callOn() {
+        if(g_callUp||access(kCall,F_OK)==0||access(kPhoneCallFlag,F_OK)==0)return 1;
+        bool running=false;
+        return readStatus(&running)!=kTxtServiceDown&&access("/fs/ram3/nbt-aa-source",F_OK)==0?0:-1;
+    }
+    // "CPU load 1 s" / "CPU load 5 s": the slot's nbt_loadtest, only when load_page.hpp has nothing against it
+    static bool loadAction(void* self,int want) {
+        Entry* e=static_cast<Entry*>(self);
+        const long long tm=now_ms();
+        if(tm-e->lastBoxMs<300){plog("button ignored: pressed just before",(int)(want==1?kLoad1Button:kLoad5Button));return true;}
+        e->lastBoxMs=tm;
+        char text[200],gear[160],pdc[160],tool[160];
+        smallText(loadpage::kStatus,text,sizeof(text));
+        smallText(loadpage::kGear,gear,sizeof(gear));
+        smallText(kPdcFile,pdc,sizeof(pdc));
+        const loadpage::Car car={g_trip[6]/*driving.speedActual*/,gear,pdc,g_pdcActive,callOn()};
+        if(!loadpage::press(g_loadLast,want,car,text,tm)){
+            char msg[96];
+            snprintf(msg,sizeof(msg),"CPU load %d s: %s",want,loadpage::refused(g_loadLast.what));
+            plog(msg,g_loadLast.what);
+            return true;
+        }
+        slotPath(loadpage::kProgram,tool,sizeof(tool));
+        if(access(tool,X_OK)!=0){
+            loadpage::notStarted(g_loadLast,loadpage::kMissing);
+            plog("CPU load: nbt_loadtest is not in this package",0);
+            return true;
+        }
+        const bool ok=runSlotProgram(loadpage::kProgram,want==1?"1":"5",loadpage::kLog,"/dev/null");
+        if(!ok)loadpage::notStarted(g_loadLast,loadpage::kNotStarted);
+        plog(want==1?"CPU load 1 s asked for, started":"CPU load 5 s asked for, started",ok?1:0);
+        return true;
+    }
+    static bool load1Action(void* self,const bmw::Parcel&) { return loadAction(self,1); }
+    static bool load5Action(void* self,const bmw::Parcel&) { return loadAction(self,5); }
     // the hold state's view at its focus: full screen under the phone's picture, one of iDrive's normal pages without it. Full
     // screen keeps MENU / BACK from iDrive (KeyWatch), a normal page doesn't. Without our rule it is BMW's page for a video
     // source, where the left side covers the text: always full screen, as until 2026-12-28. Full screen too as it arrives: iDrive
@@ -1513,6 +1839,8 @@ public:
         plog(line[2],0);
         plog(line[3],0);
     }
+    static bool statusFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,128,"status focus"); }
+    static bool perfFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,256,"performance focus"); }
     static bool drFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,512,"dead reckoning focus"); }
     // page 62: Yes = what was learned goes, in a running session too; both back to page 61
     static bool drYes(void* self,const bmw::Parcel&) {
@@ -1545,6 +1873,8 @@ public:
         e->showModels(false);
         if(b.flag==kFlagSessionLogs&&e->app)e->loggingModels();   // the Logging page's grey lines follow the tick
         if(b.flag==kFlagWebServer||b.flag==kFlagSshServer)webServerSync();
+        if(b.flag==kFlagClimateLog&&!boxTicked(slot->i))climateStep(0);   // now, not in up to 1 s: unticked and ticked again counts
+        if(b.flag==kFlagMeasure){perfStart();if(e->app&&(e->menuMask&256))e->statusModels(true,true);}
         return true;
     }
     // a row of a selection page's list: that option (see kChoices). The page stays: BACK is the driver's (owner
@@ -2005,6 +2335,8 @@ void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
     oeDeferredTick();   // deferred OE hold-state registration & text-id row label once integration finishes
     oeProcessLeaveBack(e);
+    climatePoll(app);
+    signalPoll();
     nightPoll();
     bool running=false;
     readStatus(&running);
@@ -4760,10 +5092,22 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kUninstallNo,onUninstallNo);
     bmw::ActionDelegate onLogging={&entry,&Entry::loggingFocus};
     app->addHandler(kLogState,kFocus,onLogging);
+    bmw::ActionDelegate onStatus={&entry,&Entry::statusFocus},onPerf={&entry,&Entry::perfFocus};
+    app->addHandler(statuspage::kState,kFocus,onStatus);
+    app->addHandler(statuspage::kPerfState,kFocus,onPerf);
     bmw::ActionDelegate onDr={&entry,&Entry::drFocus},onDrYes={&entry,&Entry::drYes},onDrNo={&entry,&Entry::drNo};
     app->addHandler(kDrState,kFocus,onDr);
     app->addHandler(kDrYes,onDrYes);
     app->addHandler(kDrNo,onDrNo);
+    bmw::ActionDelegate onTests={&entry,&Entry::testsAction};
+    app->addHandler(kTestsButton,onTests);
+    bmw::ActionDelegate onDiag={&entry,&Entry::diagAction};
+    app->addHandler(kDiagButton,onDiag);
+    bmw::ActionDelegate onCrypto={&entry,&Entry::cryptoAction};
+    app->addHandler(kCryptoButton,onCrypto);
+    bmw::ActionDelegate onLoad1={&entry,&Entry::load1Action},onLoad5={&entry,&Entry::load5Action};
+    app->addHandler(kLoad1Button,onLoad1);
+    app->addHandler(kLoad5Button,onLoad5);
     for(unsigned i=0;i<kHoldCount;++i){
         bmw::ActionDelegate onHold={&entry.slots[i],&Entry::holdFocus};
         bmw::ActionDelegate onHoldVisible={&entry.slots[i],&Entry::holdVisibility};
@@ -4829,6 +5173,7 @@ void destroy(bmw::IPluginApp* p) {
     olRestore();
     touch(kHidden);
     touch(kHmiDown);
+    climateStop(g_cds.app);
     g_cds.unsubscribe();
     g_cds.app=0;
     entry.checker.e=0;entry.verifier.e=0;entry.redirectCheck.e=0;entry.keyWatch.e=0;

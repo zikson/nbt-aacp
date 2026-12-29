@@ -53,6 +53,7 @@ from ffmpeg_qnx import add_ffmpeg
 from mbedtls_legacy_time import patch_x509
 from mbedtls_empty_name import patch_x509_empty_name
 import mbedtls_fast_primes
+import mbedtls_gcm_copies
 
 ROOT = Path(__file__).resolve().parents[1]
 NBT_AAD_URL = "https://github.com/Sq00ky/Supra-iDrive6-Android-Auto"
@@ -68,11 +69,11 @@ MBEDTLS_DISABLED = ["MBEDTLS_AESNI_C", "MBEDTLS_HAVE_ASM", "MBEDTLS_PADLOCK_C"]
 PROGRAMS = {"oneplus_native": "slot", "native_service": "slot", "decode_runner": "slot", "fifo_http": "slot",
             "accessory_window": "slot", "nbt_knob": "slot", "nbt_hwvideo": "slot", "nbt_cluster": "slot",
             "libNbtAndroidAuto.so": "plugin", "libNbtAndroidAutoMain.so": "slot", "nbt_reset": "slot", "nbt_key": "test",
-            "nbt_remote": "slot",
+            "nbt_remote": "slot", "nbt_perf": "slot",
             "nbt_a2i_beep": "test", "nbt_decoder": "slot", "nbt_carplay_probe": "test",
             "nbt_carplay": "slot", "libnbt_a2i_shim.so": "slot", "nbt_wifi": "slot", "nbt_iapgate": "slot", "nbt_btlink": "slot",
-            "nbt_keygen": "slot", "libnbt_aa_hook.so": "slot", "libnbt_aa_guard.so": "srm",
-            "dropbear": "slot", "sftp-server": "slot"}
+            "nbt_keygen": "slot", "nbt_cryptotest": "slot", "nbt_loadtest": "slot", "libnbt_aa_hook.so": "slot",
+            "libnbt_aa_guard.so": "srm", "dropbear": "slot", "sftp-server": "slot"}
 
 
 def git(*args, cwd=None):
@@ -130,6 +131,10 @@ def add_mbedtls(archive):
             if item.name == top + "/library/" + leaf and leaf in mbedtls_fast_primes.PATCHES:   # copies, for nbt_keygen
                 archive.add(top + "/library/" + mbedtls_fast_primes.NAMES[leaf],
                             mbedtls_fast_primes.PATCHES[leaf](data.decode()).encode())
+            if item.name == top + "/library/gcm.c":   # copies, for nbt_cryptotest
+                for version, name in mbedtls_gcm_copies.NAMES.items():
+                    archive.add("src/android_auto/cryptotest/" + name,
+                                mbedtls_gcm_copies.copy(data.decode(), version).encode())
 
 
 def fetch_nbt_aad(checkout):

@@ -7,6 +7,10 @@
 # ($P), shared by both slots. By hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/slot-a/boot.sh
 # Hardware video path (VideoApp, car-proven 2026-11-07), iDrive controller (nbt_knob), RAM only at runtime.
 # Disable everything: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled (the loader then loads no plugin either)
+# local test build: no cores, the microphone on, sound writer at its default priority 21
+ulimit -c 0
+export NBT_MIC=1
+export NBT_A2I_PRIO=21
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-aa-native
@@ -196,6 +200,10 @@ export NBT_AA_VERSION="${V:-unknown}" NBT_AA_SLOT="${S##*/}"
 # and sends the car's position (patches/nbt-aad-zz-sensor-gps.patch); decided at boot, as the plugin subscribes to the
 # car's GPS only at its start
 if test -e $P/car-gps-on; then export NBT_CAR_GPS=1; echo "car GPS for CarPlay / Android Auto: on"; fi
+# Android Auto: the car's speed, gear and parking brake for the phone, and the car's Bluetooth address so calls play in the car. Both on;
+# touch $P/aa-car-sensors-off / $P/aa-calls-off switches one off (after a reboot)
+if test -e $P/aa-car-sensors-off; then export NBT_CAR_SENSORS=0; echo "speed, gear and parking brake for Android Auto: off"; fi
+if test -e $P/aa-calls-off; then export NBT_AA_CALLS=0; echo "the car's Bluetooth for Android Auto calls: off"; fi
 cd $R
 : > $NL   # new for this start; >> here and for nbt_cluster: native_service shortens a log that gets too long (log_limit)
 NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >>$NL 2>&1 &
@@ -228,6 +236,14 @@ if test -e $P/web-server -o -e $P/ssh-server && test -f $S/web-server.sh; then
   echo 'web server: on'
 fi
 
+# "Measure performance" (Developer Options > Status > Performance; measure-perf in the package, off by default): nbt_perf reads
+# the CPU use of our programs and of BMW's map and iDrive while the box is ticked, and ends by itself when it is not. One at a
+# time: one still running from the start before goes on, this one ends
+if test -e $P/measure-perf -a -f $S/nbt_perf; then
+  (sleep 30; exec $S/nbt_perf) </dev/null >/dev/null 2>&1 &
+  echo 'measure performance: on'
+fi
+
 # optional passive MOST trace of the cluster graphics terminal (FBlock 0x82) right after the start, when the NBT creates
 # its drawing instances (touch $P/trace-most; writes $L/most-boot-82.txt, 4 minutes, observe only)
 if test -e $P/trace-most -a -x $R/nbt_knob; then
@@ -257,6 +273,7 @@ fi
       tail -1000 /fs/ram3/nbt-aa-plugin.log > $L/nbt-aa-plugin.log 2>/dev/null
       if test -z "$NBT_AA_LOG_DIR"; then
         cp $R/native.log $L/ 2>/dev/null
+        for f in perf.log perf.log.1; do test -f $R/$f && cp $R/$f $L/; done   # Measure performance
         for k in capture decoder hwvideo carplay nbt_decoder; do
           f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
           if test -n "$f"; then cp $f $L/$k-last.log; fi

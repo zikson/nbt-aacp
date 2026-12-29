@@ -3,7 +3,7 @@
  * Copyright (C) 2026 the NBT Android Auto contributors
  *
  *   gcc -std=gnu99 -Wall -Wextra -pthread -Isrc/carplay src/carplay/test_iap2_queue_host.c src/carplay/cp_location.c \
- *       src/carplay/cp_dr.c src/carplay/cp_loc_feed.c -lm -o test_iap2_queue
+ *       src/carplay/cp_dr.c src/carplay/cp_loc_feed.c src/carplay/cp_replay.c -lm -o test_iap2_queue
  *   mkdir -p /tmp/nbt-tests/queue && ./test_iap2_queue        (exit 0 = every check passed; LOG=1 prints the log)
  *
  * Plays the iPhone against iap2_run(), as test_iap2_location_host.c does. The messages are made up after the sources

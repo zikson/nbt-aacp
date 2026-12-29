@@ -13,6 +13,7 @@
 
 #include "../carplay/hq_resample.h"
 #include "../remote/sound_tap.h"
+#include "nbt_status.h"
 
 namespace nbt {
 namespace mediaout {
@@ -76,10 +77,26 @@ struct Stream {
         reported = 0; carry = 0; cutFlag = false;
     }
     void put(int16_t l, int16_t r) {
-        if (count == cap) { rd = (rd + 1) % cap; --count; ++cut; }
-        const unsigned w = (rd + count) % cap;
+        if (count == cap) { if (++rd == cap) rd = 0; --count; ++cut; }
+        unsigned w = rd + count;
+        if (w >= cap) w -= cap;    // (no division: slow on the NBT's Atom, and once per sample)
         buf[2 * w] = l; buf[2 * w + 1] = r;
         ++count;
+    }
+    // n stereo frames at once: what n times put() leaves, also when the ring is full (the oldest go)
+    void putAll(const uint8_t* pcm, size_t n) {
+        unsigned w = rd + count;
+        if (w >= cap) w -= cap;
+        for (size_t left = n; left;) {
+            const unsigned k = left < cap - w ? (unsigned)left : cap - w;
+            memcpy(buf + 2 * w, pcm, k * 4);
+            pcm += k * 4; left -= k; w += k;
+            if (w == cap) w = 0;
+        }
+        if (n > cap - count) {
+            const size_t over = n - (cap - count);
+            rd = (unsigned)((rd + over) % cap); count = cap; cut += over;
+        } else count += (unsigned)n;
     }
     static void emit(void* self, int l, int r) { ((Stream*)self)->put((int16_t)l, (int16_t)r); }
     // phone PCM (s16le, rate / channels of the stream) -> 48 kHz stereo frames: at 48 kHz as they came, else through the
@@ -90,7 +107,9 @@ struct Stream {
         const size_t frames = len / (2 * ch);
         const int16_t* s = (const int16_t*)pcm;
         in += frames;
-        if (rate == kRate || rate == 0) {
+        if ((rate == kRate || rate == 0) && ch == 2) {
+            putAll(pcm, frames);
+        } else if (rate == kRate || rate == 0) {
             for (size_t i = 0; i < frames; ++i) put(s[i * ch], s[i * ch + ch - 1]);
         } else if (!hqrs_init(&hq, rate, kRate)) {
             for (size_t i = 0; i < frames; ++i) hqrs_push(&hq, s[i * ch], s[i * ch + ch - 1], emit, this);
@@ -123,9 +142,12 @@ struct Stream {
         }
         if (!count) { waiting = true; ++dry; return false; }
         l = buf[2 * rd]; r = buf[2 * rd + 1];
-        rd = (rd + 1) % cap; --count; ++out;
+        if (++rd == cap) rd = 0;
+        --count; ++out;
         return true;
     }
+    // take() gives nothing and changes nothing: no sound here, or its reserve is still being collected
+    bool idle() const { return waiting && count < prebuffer; }
     void reset() { cut += count; rd = count = 0; waiting = true; havePrev = false; pos = 0; if (hq.t) hqrs_reset(&hq); }
     // phone bytes behind the frames that left the queue since the last call
     size_t consumedBytes() {
@@ -237,6 +259,12 @@ struct GainLimiter {
         memset(this, 0, sizeof(*this));
         gainSmooth = initGain > 0.0 ? initGain : 1.0;
         inited = true;
+    }
+
+    // process() hands every frame on as it came and changes nothing: at 0 dB with nothing left to glide or decay
+    // (gainSmooth is 1 only after reset(); warm 0: the crossover is at rest)
+    bool through(int gainQ12) const {
+        return gainQ12 == 4096 && gainSmooth == 1.0 && !warm && envL == 0.0 && envH == 0.0;
     }
 
     void process(int& l, int& r, int gainQ12) {
@@ -366,11 +394,38 @@ void* gainPoll(void*) {
 
 double g_mFade = 0.0, g_mLastL = 0.0, g_mLastR = 0.0, g_mTailL = 0.0, g_mTailR = 0.0;
 
+// Most of the time only music plays, with nothing to fade, duck or scale: then mixMain's loop gives every sample as it
+// came, so they are copied (with g_mx held; as mix_copy in cp_audio.c). Or nothing plays at all (a pause, another source):
+// silence. Returns how many frames: up to the ring's end, 0 when anything else is going on.
+size_t mixCopy(int16_t* o, size_t frames, int gain) {
+    Stream& m = g_s[S_MEDIA];
+    if (g_duck != 1.0 || !g_mainLim.through(gain) || (!g_elsewhere && (!g_s[S_GUIDE].idle() || !g_s[S_SYSTEM].idle())) ||
+        !frames)
+        return 0;
+    if (m.idle() || (g_elsewhere && g_voiceMedia)) {
+        if (g_mFade != 0.0 || g_mLastL != 0.0 || g_mLastR != 0.0) return 0;   // the last sample is still dying away
+        memset(o, 0, frames * 4);
+        return frames;
+    }
+    if (m.waiting || !m.count || m.cutFlag || g_mFade != 1.0) return 0;
+    size_t n = m.cap - m.rd;
+    if (n > m.count) n = m.count;
+    if (n > frames) n = frames;
+    memcpy(o, m.buf + 2 * m.rd, n * 4);
+    m.rd += (unsigned)n;
+    g_mLastL = m.buf[2 * m.rd - 2];
+    g_mLastR = m.buf[2 * m.rd - 1];
+    if (m.rd == m.cap) m.rd = 0;
+    m.count -= (unsigned)n;
+    m.out += n;
+    return n;
+}
+
 // main output: media, plus guidance / system unless they go elsewhere
 void mixMain(int16_t* o, size_t frames) {
     const int gain = g_gainQ12;
     pthread_mutex_lock(&g_mx);
-    for (size_t i = 0; i < frames; ++i) {
+    for (size_t i = mixCopy(o, frames, gain); i < frames; ++i) {
         int ml = 0, mr = 0, gl = 0, gr = 0, sl = 0, sr = 0;
         const bool m = !(g_voiceMedia && g_elsewhere) && g_s[S_MEDIA].take(ml, mr);   // else on the prompt output
         bool g = false, s = false;
@@ -448,6 +503,14 @@ void reportConsumed() {
 }
 
 // ---- one A2I output -------------------------------------------------------------------------------------------------
+// The longest time between two packages handed to the input, since the last statistics line. dry= counts only our own
+// queue running empty; a package handed over too late is a hole nobody else counts (a busy CPU, issue #408). Written
+// by the output's writer thread and taken by logStats (the main writer's thread, for both outputs), under g_mx.
+struct Gap {
+    long long longest, at;         // ms; at: nowMs() when it ended (CLOCK_MONOTONIC, ms since the unit booted)
+    unsigned reserve, over;        // ms of sound that was in flight; how many gaps were longer
+    unsigned seen;                 // gaps measured
+};
 // F3 (user 2026-12-04/06, OrpheeGT's finding): our music plays as main source f3, iDrive's Online Entertainment 1,
 // instead of f6 (GitHub issue #73: in cars with rear-seat screens f6 belongs to the rear and the car refuses it, so no
 // music). f3 plays io-amp input input_multich_0, which takes 8 channels, 16-bit, 44.1 kHz: left and right on 0 / 1 and
@@ -472,8 +535,11 @@ struct Out {
     long long pkgMs;               // play time of one package
     long long lastWrite;           // ms of the last written package's GetBuffer (before its mix)
     unsigned long long polls, writes;   // GetNotification calls / packages written (stats)
+    long long sentAt;              // ms the last package was handed over (0: none to measure from); the writer's own
+    Gap gap;
 };
-Out g_main = {"main", "", 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0}, g_prompt = {"prompt", "", 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0};
+Out g_main = {"main", "", 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0}},
+    g_prompt = {"prompt", "", 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0}};
 // Car 2026-11-18 with the decoder mode: our queue never ran dry and the phone was paced by the acks, yet the sound was
 // choppy at times while the CPU peaked (94 % over 0.1 s): with 2 packages io-amp has only one package (21 ms) of slack,
 // so a writer thread that runs late leaves a gap. Now 3 packages (one more in reserve, 64 ms in all) and the writer
@@ -494,6 +560,8 @@ void raisePriority(const char* who) {
 pthread_t g_mainThread, g_promptThread;
 bool g_promptThreadOn = false;
 
+struct nbt_status g_status = {"sound", ""};   // the main output, for Developer Options > Status
+
 bool openWith(Out& o, unsigned bytes, unsigned pkgs) {
     A2ICfg cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -512,6 +580,9 @@ bool openWith(Out& o, unsigned bytes, unsigned pkgs) {
     o.pkgBytes = bytes; o.pkgs = pkgs;
     o.pkgMs = (long long)bytes / o.frameBytes * 1000 / o.rate;
     if (o.pkgMs < 1) o.pkgMs = 1;
+    if (&o == &g_main)
+        nbt_status_set(&g_status, "%s, %u x %u bytes, %u channels", o.multich ? "Automatic (f3)" : "Legacy (f6)", pkgs, bytes,
+                       o.frameBytes / 2);
     return true;
 }
 
@@ -524,11 +595,37 @@ bool openOut(Out& o) {
 
 void closeOut(Out& o) {
     if (o.h) { a_close(&o.h); o.h = 0; printf("AA_MEDIA_OUT %s: closed\n", o.name); }
+    if (&o == &g_main) nbt_status_clear(&g_status);
 }
 
 // one buffer: wait for the input to ask, fill, hand back. false = nothing done (caller loops). The first buffers are
 // filled at once (2, as before; with more than 3 in flight, all but one: f3's 11), then one per package time.
 unsigned primeCount(const Out& o) { return o.pkgs > 3 ? o.pkgs - 1 : 2; }
+// The play time of the packages in flight before a late one, in ms: what a gap may be without a hole. All of them with
+// 3 (64 ms); with more, all but one, as filled at once (f3: 10 of 11, 58 ms). The writer goes on to fill the 11th, but
+// only as soon as the input takes it, so the shorter time is the one counted on. From the exact size, not pkgMs.
+unsigned reserveMs(const Out& o) {
+    const unsigned n = o.pkgs > 3 ? o.pkgs - 1 : o.pkgs;
+    return (unsigned)((unsigned long long)n * (o.pkgBytes / o.frameBytes) * 1000 / o.rate);
+}
+long long g_gapForNum = -1;   // the main output's longest gap since saveNumbers took it, -1 none; under g_mx. Its own: logStats' goes on
+// Package `o.primed` (from 0) was handed over. The packages that fill the input after an opening are not measured, so
+// no gap reaches back into the time the output was closed.
+void noteSent(Out& o) {
+    const long long now = nowMs(), gap = now - o.sentAt;
+    const bool measure = o.sentAt && o.primed >= primeCount(o);
+    o.sentAt = now;
+    if (!measure) return;
+    const unsigned reserve = reserveMs(o);
+    pthread_mutex_lock(&g_mx);
+    Gap& g = o.gap;
+    if (!g.seen || gap > g.longest) { g.longest = gap; g.at = now; }
+    if (&o == &g_main && gap > g_gapForNum) g_gapForNum = gap;
+    g.reserve = reserve;
+    if (gap > (long long)reserve) ++g.over;
+    ++g.seen;
+    pthread_mutex_unlock(&g_mx);
+}
 bool pump(Out& o, void (*fill)(int16_t*, size_t)) {
     void* buf = 0;
     size_t size = 0;
@@ -555,10 +652,19 @@ bool pump(Out& o, void (*fill)(int16_t*, size_t)) {
         usleep(20000);
         return false;
     }
+    // the prompt output writes on while b8 is not built (silence, nobody hears it): no hole then
+    if (&o == &g_prompt && !g_ready) o.sentAt = 0;
+    else noteSent(o);
     ++o.primed;
     ++o.writes;
     o.lastWrite = asked;
     return true;
+}
+
+void logGap(const char* name, const Gap& g) {
+    if (g.seen)
+        printf("AA_MEDIA_OUT %s: longest gap %lld ms between two packages, at uptime %lld ms (reserve %u ms), %u over it\n",
+               name, g.longest, g.at, g.reserve, g.over);
 }
 
 void logStats() {
@@ -577,7 +683,12 @@ void logStats() {
             printf("AA_MEDIA_OUT %s: in=%llu out=%llu queued=%u dry=%llu cut=%llu frames (%u Hz %u ch) latency_cuts=%llu\n",
                    t.name, t.in, t.out, t.count, t.dry, t.cut, t.rate, t.channels, t.latencyCuts);
     }
+    const Gap mainGap = g_main.gap, promptGap = g_prompt.gap;   // and start again
+    memset(&g_main.gap, 0, sizeof(Gap));
+    memset(&g_prompt.gap, 0, sizeof(Gap));
     pthread_mutex_unlock(&g_mx);
+    logGap(g_main.name, mainGap);
+    logGap(g_prompt.name, promptGap);
 }
 
 // the main output on input_multich_0 (f3): the 48 kHz stereo mix to 44.1 kHz through the polyphase converter
@@ -591,16 +702,22 @@ void rsNext(int& l, int& r) {
     l = g_rs.blk[2 * g_rs.i]; r = g_rs.blk[2 * g_rs.i + 1];
     ++g_rs.i;
 }
-void rsPull(void*, int* l, int* r) { rsNext(*l, *r); }
 void putFrame(int16_t* f, int l, int r) {
-    for (unsigned c = 0; c < kMultiChannels; ++c) f[c] = (int16_t)(c > 3 ? 0 : c & 1 ? r : l);
+    f[0] = f[2] = (int16_t)l;
+    f[1] = f[3] = (int16_t)r;
+    f[4] = f[5] = f[6] = f[7] = 0;
 }
 void fillMulti(int16_t* o, size_t frames) {
     if (!hqrs_init(&g_rs.hq, kRate, kMultiRate)) {
-        for (size_t k = 0; k < frames; ++k) {
-            int l, r;
-            hqrs_pull(&g_rs.hq, rsPull, 0, &l, &r);
-            putFrame(o + kMultiChannels * k, l, r);
+        while (frames) {   // 48 to 44.1 kHz: every frame made takes one or two, so the mix is never asked too early
+            int16_t t[2 * 64];
+            unsigned used = 0;
+            if (g_rs.i >= g_rs.n) { mixMain(g_rs.blk, 64); g_rs.n = 64; g_rs.i = 0; }
+            const unsigned made = hqrs_block(&g_rs.hq, g_rs.blk + 2 * g_rs.i, g_rs.n - g_rs.i, &used, t,
+                                             frames < 64 ? (unsigned)frames : 64);
+            g_rs.i += used;
+            frames -= made;
+            for (unsigned k = 0; k < made; ++k, o += kMultiChannels) putFrame(o, t[2 * k], t[2 * k + 1]);
         }
         return;
     }
@@ -612,6 +729,19 @@ void fillMulti(int16_t* o, size_t frames) {
                  g_rs.pr + (int)((g_rs.cr - g_rs.pr) * g_rs.pos));
         g_rs.pos += step;
     }
+}
+
+// the numbers nbt_perf takes (nbt_status.h): how often the phone's sound ran dry, the frames cut, both since the start; the
+// main output's longest gap, ms, since the last time
+void saveNumbers() {
+    char longest[32] = "";
+    pthread_mutex_lock(&g_mx);
+    const unsigned long long dry = g_s[S_MEDIA].dry, cut = g_s[S_MEDIA].cut;
+    const long long gap = g_gapForNum;
+    g_gapForNum = -1;
+    pthread_mutex_unlock(&g_mx);
+    if (gap >= 0) snprintf(longest, sizeof(longest), " gap=%lld", gap);
+    nbt_status_num("sound", "dry=%llu cut=%llu%s", dry, cut, longest);
 }
 
 int carSource();
@@ -664,7 +794,7 @@ void* mainWriter(void*) {
             reportConsumed();
             usleep(20000);
         }
-        if (nowMs() >= nextLog) { nextLog = nowMs() + 30000; logStats(); }
+        if (nowMs() >= nextLog) { nextLog = nowMs() + 30000; logStats(); saveNumbers(); }
     }
     printf("AA_MEDIA_OUT main writer ended after %llu buffers\n", writes);
     return 0;

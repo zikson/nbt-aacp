@@ -1608,9 +1608,16 @@ static int np_text(const unsigned char* g, unsigned len, unsigned id, char* out,
  * cerary/mini-entrynav2-carplay-hud's iap2_rgd.h, both from iOS; not in our logs, which never dumped a 5202); apps that
  * do not set it leave it out, then right-hand traffic as before. The indices of manoeuvres and lane pictures count up
  * over the whole route (issue 249, BugTan: past 63), 8 of each ahead, as the identification asks; an emulator sends a
- * whole route ahead. A route's end empties the slots: the next one counts from 0 again. */
+ * whole route ahead. A route's end empties the slots: the next one counts from 0 again.
+ * 5201's 6 is the time to the destination in seconds and 7 the distance to it in metres, each up to 8 bytes
+ * (fskop123-lab's test/6wa-hud-eta-song). With cluster-arrival (../android_auto/knob/cluster_arrival.hpp) and while the
+ * iPhone guides nav.state has them too, as the Android Auto session writes them: eta_sec, dest_m (-1 = none yet) and
+ * dest_at, the monotonic ms of the 5201 that last gave the time (0 = none yet). */
 #ifndef NAV_STATE
 #define NAV_STATE "/fs/ram3/nbt-aa-native/nav.state"
+#endif
+#ifndef FLAG_ARRIVAL
+#define FLAG_ARRIVAL "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-arrival"
 #endif
 enum { SLOTS = 512 };
 static struct man {
@@ -1624,7 +1631,9 @@ static struct {
     int active;   /* 1 while iAP2 has written status=1 to nav.state */
     long long dist, written;
     char dist_text[16];
-} g_rg;
+    long long eta_sec, dest_m, dest_at;   /* to the destination; -1, -1, 0 = none */
+    int dest_told;   /* they were logged for this route */
+} g_rg = {.eta_sec = -1, .dest_m = -1};
 
 static struct {
     unsigned id;     /* as g_man's */
@@ -1670,9 +1679,17 @@ static const struct man* man_at(unsigned index)
     return m->id == index + 1 ? m : &none;
 }
 
+/* the route is over: its time and distance to the destination with it */
+static void dest_forget(void)
+{
+    g_rg.eta_sec = g_rg.dest_m = -1;
+    g_rg.dest_at = 0;
+    g_rg.dest_told = 0;
+}
+
 static void nav_write(void)
 {
-    char buf[768];   /* at most about 500: two roads of 123 bytes, lanes, exits, exitno */
+    char buf[768];   /* at most about 500: two roads of 123 bytes, lanes, exits, exitno; 70 more with cluster-arrival */
     const struct man *cur = man_at(g_rg.cur), *next = man_at(g_rg.next);
     const unsigned lane = g_rg.lane % SLOTS;
     const int on = GUIDING, two = on && g_rg.has_next;
@@ -1694,6 +1711,18 @@ static void nav_write(void)
                            two ? nav_type(next->type, next->angle, next->lht) : -1, two ? next->road : "",
                            on && g_rg.lanes_on && g_lanes[lane].id == g_rg.lane + 1 ? g_lanes[lane].text : "",
                            ring ? cur->exits : "", exit_number);
+    int len = m;
+    if (on && m > 0 && m < (int)sizeof(buf) && access(FLAG_ARRIVAL, F_OK) == 0) {
+        /* the lines only when they fit whole */
+        const int k = snprintf(buf + m, sizeof(buf) - (size_t)m, "eta_sec=%lld\ndest_m=%lld\ndest_at=%lld\n",
+                               g_rg.eta_sec, g_rg.dest_m, g_rg.dest_at);
+        if (k > 0 && m + k < (int)sizeof(buf))
+            len += k;
+        if (!g_rg.dest_told && (g_rg.eta_sec >= 0 || g_rg.dest_m >= 0)) {   /* does this iPhone send them? */
+            g_rg.dest_told = 1;
+            say("iap2: to the destination: %lld s, %lld m (-1: not yet)", g_rg.eta_sec, g_rg.dest_m);
+        }
+    }
     static int logged = -1;   /* the manoeuvre the cluster gets, when it changes (discussion 40: wrong arrows on close
                                * turns); no road names */
     if (on && (int)(g_rg.cur << 8 | (cur->type & 255)) != logged) {
@@ -1704,7 +1733,7 @@ static void nav_write(void)
     const int fd = open(NAV_STATE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
-    if (m > 0 && m < (int)sizeof(buf) && write(fd, buf, (size_t)m) == m)
+    if (m > 0 && m < (int)sizeof(buf) && write(fd, buf, (size_t)len) == len)
         rename(NAV_STATE ".tmp", NAV_STATE);
     close(fd);
     g_rg.written = ms_now();
@@ -1805,6 +1834,19 @@ static void lane_guidance(const unsigned char* p, unsigned n)
         nav_write();
 }
 
+/* a number of 1 to 8 bytes, kept at 1000000000 at most (iOS may send 8 bytes, the top bit set too); 0: no such length */
+static int rg_number(const unsigned char* v, unsigned l, long long* out)
+{
+    unsigned long long x = 0;
+    unsigned i;
+    if (l < 1 || l > 8)
+        return 0;
+    for (i = 0; i < l; ++i)
+        x = x << 8 | v[i];
+    *out = x > 1000000000ULL ? 1000000000LL : (long long)x;
+    return 1;
+}
+
 static void route_guidance(const unsigned char* p, unsigned n)
 {
     static const unsigned char units[5] = {3, 5, 1, 7, 6};   /* -> nav.state: km, mi, m, yd, ft */
@@ -1835,6 +1877,14 @@ static void route_guidance(const unsigned char* p, unsigned n)
         g_rg.lane = get16(v);
     if ((v = prm_find(p, n, 18, &l)) != 0 && l >= 1)
         g_rg.lanes_on = v[0];
+    if (!GUIDING)
+        dest_forget();
+    else {   /* one that is not in this message stays */
+        if ((v = prm_find(p, n, 6, &l)) != 0 && rg_number(v, l, &g_rg.eta_sec))
+            g_rg.dest_at = ms_now();   /* the seconds are counted from here */
+        if ((v = prm_find(p, n, 7, &l)) != 0)
+            rg_number(v, l, &g_rg.dest_m);
+    }
     nav_write();
 }
 
@@ -2386,6 +2436,7 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
         flag_clear("/fs/ram3/nbt-aa-media");
         unlink(NAV_STATE);
         g_rg.active = 0;
+        dest_forget();
         flag_clear("/fs/ram3/nbt-cp-nowplaying");
         flag_clear("/fs/ram3/nbt-cp-signal");
         flag_clear("/fs/ram3/nbt-cp-call");

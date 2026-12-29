@@ -25,13 +25,19 @@
 // (status=1, src=screen): none with Apple Maps or Google Maps, whose own guidance is all they get (owner 2026-12-15).
 // One drawing path (2026-12-21): every arrow is the navigation's own shape (gv_shapes.hpp), read from the head unit's
 // files or the copy built in; where neither is there, no arrow is drawn, the distance, street, bar and sign stay.
+// With cluster-arrival (Navigation "Arrival time and distance in the cluster", off by default) the on-board computer
+// also gets the arrival time and the distance to the destination while the phone guides (cluster_arrival.hpp).
 // usage: nbt_cluster [--seconds N]      Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
 #include "most/client.hpp"
 #include "cluster_text.hpp"
 #include "cluster_arrows.hpp"
 #include "cluster_detect.hpp"
+#include "cluster_arrival.hpp"
 #include "gv_shapes.hpp"
 #include "cluster_scene.hpp"
+#include "hex_bytes.hpp"
+#include "cluster_chartest.hpp"
+#include "../day_night.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <math.h>
@@ -159,6 +165,8 @@ const char* const kNav = "/fs/ram3/nbt-aa-native/nav.state";
 const char* const kAaState = "/fs/ram3/nbt-aa-state";
 const char* const kCoded6wa = "/fs/ram3/nbt-aa-kombi-6wa";   // aa_entry_plugin: iDrive is coded for a 6WA's guidance
 const char* const kNavOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-nav-off";
+// "Plain letters in the cluster": a street's "č" as "c" for a cluster that draws '?' for it (ctext::plainLetters)
+const char* const kPlainFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-plain-letters";
 // A plain 6WA's drawing (g_wide6wa), tried live in the car (owner 2026-12-19: the arrows too far left, over the car's own
 // sign column, and a little big; where the speed sign and the alert go), from nbt_remote's Cluster page:
 //   cluster-6wa-tune (kept, in the package folder), any of "dx=N dy=N scale=P" (the picture, ours or BMW's, in 0x09 /
@@ -169,11 +177,16 @@ const char* const kNavOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-nav-o
 //   /fs/ram3/nbt-cluster-demo (RAM: gone after a restart): "mode=demo" our scenes, 6 s each, instead of the phone's; or
 //     "mode=manual" and type= exitno= angle= (a roundabout's, empty: none) dist= ("200 m", "1.2 km", "0.3 mi", "500 ft",
 //     "100 yd") street= lanes= ("1o,1h") speed= alert=, shown as they are; or "mode=colours": the 32 palette numbers as
-//     squares in the picture's area (paletteSquares), no texts. No file: the phone's guidance.
-// Both are read every 100 ms while the demo file says demo or manual, else every 2 s.
+//     squares in the picture's area (paletteSquares), no texts; or "mode=chartest" (iDrive's Developer Options): the
+//     character test (cluster_chartest.hpp), seconds= per line (5 to 60, none: 20), run= a number that changes, one pass
+//     per content of the file. No file, or that pass over: the phone's guidance.
+// Both are read every 100 ms while a demo is on, else every 2 s.
+//   /fs/ram3/nbt-cluster-chartest: how far the character test is, for the menu: "state=running line=3 of=12 id=3
+//     seconds=20", "state=done" (all shown and taken away) or "state=stopped".
 const char* const kTuneFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-6wa-tune";
 const char* const kLayoutFile = "/fs/ram3/nbt-cluster-layout";
 const char* const kDemoFile = "/fs/ram3/nbt-cluster-demo";
+const char* const kCharTestFile = "/fs/ram3/nbt-cluster-chartest";
 struct Tune6wa { double dx, dy, scale, signX, signY, signR, alertX, alertY, alertR; unsigned version; std::string text; };
 // owner 2026-12-21 (tuned on the Cluster page): the picture 13 right and 80 %, the sign under the alert, both radius 28
 const Tune6wa kTuneDefault = { 13, 0, 0.8, 168, 96, 28, 168, 49, 28, 0, "" };
@@ -213,14 +226,15 @@ void readTune() {
     printf("[cluster] 6WA layout: dx %.0f dy %.0f scale %.0f %%, sign %.0f,%.0f r %.0f, alert %.0f,%.0f r %.0f%s\n", t.dx, t.dy,
            t.scale * 100, t.signX, t.signY, t.signR, t.alertX, t.alertY, t.alertR, f ? "" : " (built in)");
 }
-// the Cluster page's demo (kDemoFile): mode 0 none (the phone's), 1 our scenes, 2 exactly what the page set
-struct Demo { int mode, type, exitNo, unit, limit, angle; bool alert, hasAngle; long long dist; std::string distText, street, lanes, text; };
-Demo g_demo = { 0, 0, 0, 0, 0, 0, false, false, -1, "", "", "", "" };
+// the Cluster page's demo (kDemoFile): mode 0 none (the phone's), 1 our scenes, 2 exactly what the page set,
+// 3 the colours, 4 the character test (seconds: its line's)
+struct Demo { int mode, type, exitNo, unit, limit, angle; bool alert, hasAngle; long long dist; std::string distText, street, lanes, text; int seconds; };
+Demo g_demo = { 0, 0, 0, 0, 0, 0, false, false, -1, "", "", "", "", chartest::kSeconds };
 void readDemo() {
     char b[600] = "";
     if (FILE* f = fopen(kDemoFile, "r")) { const size_t n = fread(b, 1, sizeof(b) - 1, f); b[n] = 0; fclose(f); }
     if (g_demo.text == b) return;
-    Demo d = { 0, 0, 0, 0, 0, 0, false, false, -1, "", "", "", b };
+    Demo d = { 0, 0, 0, 0, 0, 0, false, false, -1, "", "", "", b, chartest::kSeconds };
     for (char* line = b; line && *line;) {
         char* end = strchr(line, '\n');
         if (end) *end = 0;
@@ -228,7 +242,9 @@ void readDemo() {
         if (v) {
             const std::string key(line, v - line);
             ++v;
-            if (key == "mode") d.mode = !strcmp(v, "demo") ? 1 : !strcmp(v, "manual") ? 2 : !strcmp(v, "colours") ? 3 : 0;
+            if (key == "mode") d.mode = !strcmp(v, "demo") ? 1 : !strcmp(v, "manual") ? 2 : !strcmp(v, "colours") ? 3 :
+                                        !strcmp(v, "chartest") ? 4 : 0;
+            else if (key == "seconds") d.seconds = chartest::secondsOf(v);
             else if (key == "type") d.type = atoi(v);
             else if (key == "exitno") d.exitNo = atoi(v);
             else if (key == "street") d.street = v;
@@ -251,7 +267,8 @@ void readDemo() {
         }
         line = end ? end + 1 : 0;
     }
-    printf("[cluster] demo: %s\n", d.mode == 1 ? "our scenes" : d.mode == 2 ? "as the page sets it" : "off, the phone's guidance");
+    printf("[cluster] demo: %s\n", d.mode == 1 ? "our scenes" : d.mode == 2 ? "as the page sets it" :
+           d.mode == 4 ? "the character test" : "off, the phone's guidance");
     g_demo = d;
 }
 const char* const kSpeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit";
@@ -292,8 +309,17 @@ unsigned g_pendNext = 0;
 pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 volatile long long g_bmwUntil = 0;
 volatile unsigned g_bmwResults = 0;
+// cluster-arrival (cluster_arrival.hpp): the option as the main loop last read it, and the cluster's last clock reading
+// (its Status of E0 fkt 515, taken in onMsg only with the option on), both under g_mx
+const char* const kArrivalFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-arrival";
+bool g_arrOn = false;
+int g_clkH = -1, g_clkM = 0, g_clkS = 0;
+long long g_clkAt = 0;
 
 bool g_probe = false;                                // --bmp: log every HUDTerminal answer
+bool g_probeText = false;                            // --textraw: an accepted text's answer (210, op D) too
+volatile int g_ctAsk = 0;                            // character test: the id of the line whose answer is waited for, 0 none
+volatile unsigned g_ctInst = 0;                      // ... and the area it went to
 void put16(std::vector<uint8_t>& b, int v) { b.push_back((uint8_t)((v >> 8) & 0xff)); b.push_back((uint8_t)(v & 0xff)); }
 // ---- a 6WB's HUD (the mirror, 2026-11-29) --------------------------------------------------------------------------------
 // docs/CLUSTER-HUDTERMINAL.md: besides the cluster terminal 82/00 there is an 82/02, "probably the head-up display".
@@ -557,6 +583,15 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
             g_kombi = m.src; g_kombiSure = true;
         }
     }
+    if (m.fblock == 0xE0 && m.src == g_kombi && m.fkt == 0x515 && m.op == 0xC && m.len >= 5 && m.data[3] < 24 &&
+        m.data[4] < 60) {   // the cluster's clock [3] hour [4] minute [5] second, for cluster-arrival only
+        pthread_mutex_lock(&g_mx);
+        if (g_arrOn) {
+            g_clkH = m.data[3]; g_clkM = m.data[4]; g_clkS = m.len >= 6 && m.data[5] < 60 ? m.data[5] : 0;
+            g_clkAt = nowMs();
+        }
+        pthread_mutex_unlock(&g_mx);
+    }
     if (m.fblock == kFb && m.src == g_kombi && m.fkt == 0x000 && m.op == 0xC && !g_probeFktDone) {
         g_probeFktHasC01 = cdetect::listsC01(m.data, m.len) ? 1 : 0;   // a 6WA lists C01 too (cluster_detect.hpp)
         g_listStart = cdetect::listStart(m.data, m.len);
@@ -605,10 +640,16 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
             g_benchT = nowMs(); g_benchOp = m.op;
         }
     }
-    if (g_probe && m.fblock == kFb && m.src == g_kombi && (m.fkt >= 0xC00 || m.fkt == 0x300 || m.op != 0xD)) {
+    if (g_probe && m.fblock == kFb && m.src == g_kombi && (m.fkt >= 0xC00 || m.fkt == 0x300 || m.op != 0xD ||
+        (g_probeText && m.fkt == 0x210))) {
         char hex[100] = ""; size_t o = 0;
         for (size_t i = 0; i < m.len && i < 24; ++i) o += snprintf(hex + o, sizeof(hex) - o, "%02X ", m.data[i]);
         printf("[bmp] answer fkt %03X op %X tx %u len %u: %s\n", m.fkt, m.op, m.txType, (unsigned)m.len, hex);
+    }
+    if (g_ctAsk && m.fblock == kFb && m.src == g_kombi && m.inst == 0 && m.fkt == 0x210 &&
+        (m.op == 0x9 || m.op == 0xF || (m.op == 0xD && (m.len < 2 || (unsigned)((m.data[0] << 8) | m.data[1]) == g_ctInst)))) {
+        printf("[chartest] answer %c: op %X\n", g_ctAsk, m.op);   // D taken, 9 or F refused
+        g_ctAsk = 0;
     }
     if (g_hudDev && m.fblock == kFb && m.fkt == 0xC01 && m.op == 0xC && m.len >= 2 &&
         ((m.src == g_kombi && m.inst == 0) || (m.src == g_hudDev && m.inst == g_hudInst))) {
@@ -791,6 +832,76 @@ void hide6wa(const ClusterLayout& layout) {
     if (g_wide6wa) { visible(k6waWideA, false); visible(k6waWideB, false); }
     if (plain6waBar()) visible(k6waWideBar, false);
     clear6wa(layout);
+}
+
+// ---- the character test (cluster_chartest.hpp), on the cluster alone ---------------------------------------------------
+// The street field as the guidance uses it: a 6WB's 0x1A in 0x17, a plain 6WA's 0x02, the colour layout's 0x0C
+chartest::Pass g_ct;
+struct ClusterAlone {   // while one lives, send() reaches the cluster and not the HUD's mirror, whatever hud.on's mode
+    const bool c, h;
+    ClusterAlone() : c(g_outCluster), h(g_outHud) { g_outCluster = true; g_outHud = false; }
+    ~ClusterAlone() { g_outCluster = c; g_outHud = h; }
+};
+void charTestSay(const std::string& s) {
+    const std::string tmp = std::string(kCharTestFile) + ".tmp";
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+        if (fclose(f) == 0 && ok) rename(tmp.c_str(), kCharTestFile);
+    }
+}
+unsigned charTestInst(const ClusterLayout& layout) { return !g_6wa ? kStreet : layout.street ? layout.street : k6waStreet; }
+void charTestEmpty(const ClusterLayout& layout) {   // as the guidance empties the street
+    g_ctAsk = 0;
+    if (g_6wa && layout.street) hudText(layout.street, std::vector<unsigned>()); else text(charTestInst(layout), "");
+}
+// the area shown with the street field alone in it, empty; the rest off, also what BMW's navigation left on
+void charTestPrepare(const ClusterLayout& layout) {
+    charTestEmpty(layout);
+    if (g_6wa) {
+        if (guidanceWanted(!layout.street)) guidanceActive(true);
+        clear6wa(layout);
+        visible(layout.dist, false); visible(layout.unit, false);
+        if (layout.street) {
+            hudSubs(true);
+            pairShown(layout.dec, layout.dec, false); pairShown(layout.lane, layout.lane, false);
+            visible(layout.bar, false);
+        } else if (access(k6waHud05Flag, F_OK) != 0 && !g_small6wa && !guidanceOnHud() && !cdetect::besideHud(place6wa()))
+            for (unsigned a = 0x05; a <= 0x30; ++a) visible(a, false);   // as at the show
+        visible(charTestInst(layout), true); visible(layout.area, true);
+        return;
+    }
+    static const unsigned kOff[] = { kDist, kUnit, kDraw, kOther, kLanes, kLanesAlt, kSymbol, kSymbolAlt, kGvArrow,
+                                     kGvArrow + 1, kIconA, kIconB, kBar };
+    for (size_t i = 0; i < sizeof(kOff) / sizeof(kOff[0]); ++i) visible(kOff[i], false);
+    visible(kStreet, true); visible(kArea, true);
+}
+void charTestShow(const ClusterLayout& layout) {
+    const chartest::Line& l = chartest::kLines[g_ct.line];
+    const unsigned inst = charTestInst(layout);
+    const std::vector<uint8_t> raw = chartest::bytes(l);
+    printf("[chartest] line %c: %s\n", l.id, hexb::text(raw).c_str());
+    std::vector<uint8_t> b; put16(b, inst); b.insert(b.end(), raw.begin(), raw.end());
+    g_ctInst = inst; g_ctAsk = l.id;
+    sendTo(g_kombi, 0, 0x210, b, 4, true);
+    if (b[2] > 1) b[2] = 1;   // the web page's cluster knows 8 bit and UTF-16 only: the other two byte by byte
+    g_scene.record(0x210, b);
+    charTestSay(chartest::running(g_ct));
+}
+void charTestHide(const ClusterLayout& layout) {
+    g_ctAsk = 0;
+    if (g_6wa) {
+        hide6wa(layout);
+        visible(layout.area, false);
+        if (g_guidanceSent) guidanceOver();
+    } else { visible(kArea, false); text(kStreet, ""); }   // the rest is off since charTestPrepare
+}
+// before its end: the demo file changed or went away, the iDrive navigation draws (the cluster is left to it), our own end
+void charTestStop(const ClusterLayout& layout, const char* why, bool bmw) {
+    const ClusterAlone alone;
+    g_ct.on = false; g_ctAsk = 0;
+    if (!bmw) charTestHide(layout); else g_guidanceSent = false;
+    printf("[chartest] stopped: %s\n", why);
+    charTestSay("state=stopped\n");
 }
 
 // ---- polygons (y grows downwards) --------------------------------------------------------------------------------------
@@ -1121,13 +1232,14 @@ bool isRoundabout(int type) {
     return type == 32 || type == 33 || type == 34 || type == 35 || type == 43 || type == 44 || type == 45 || type == 46;
 }
 bool cwRing(int type) { return type == 32 || type == 33 || type == 43 || type == 44; }   // left-hand traffic
-struct Nav { int status, type, unit, type2, speedLimit, exitNo; long long angle, dist; bool hasAngle, screen, alert; long mtime; std::string distText, road, road2, lanes, exits; };
+struct Nav { int status, type, unit, type2, speedLimit, exitNo; long long angle, dist, etaSec, destM, destAt; bool hasAngle, screen, alert; long mtime; std::string distText, road, road2, lanes, exits; };
 bool readNav(Nav& n) {
     struct stat st;
     if (stat(kNav, &st) != 0) return false;
     FILE* f = fopen(kNav, "r");
     if (!f) return false;
     n = Nav(); n.status = n.type = n.unit = n.speedLimit = n.exitNo = 0; n.type2 = -1; n.angle = 0; n.dist = -1; n.hasAngle = n.screen = n.alert = false; n.mtime = (long)st.st_mtime;
+    n.etaSec = n.destM = -1; n.destAt = 0;   // for cluster-arrival; the last two only with it (aa_video_capture.cpp)
     char line[300];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
@@ -1147,9 +1259,53 @@ bool readNav(Nav& n) {
         else if (!strncmp(line, "exits=", 6)) n.exits = line + 6;
         else if (!strncmp(line, "exitno=", 7)) n.exitNo = atoi(line + 7);
         else if (!strncmp(line, "src=screen", 10)) n.screen = true;
+        else if (!strncmp(line, "eta_sec=", 8)) n.etaSec = atoll(line + 8);
+        else if (!strncmp(line, "dest_m=", 7)) n.destM = atoll(line + 7);
+        else if (!strncmp(line, "dest_at=", 8)) n.destAt = atoll(line + 8);
     }
     fclose(f);
     return true;
+}
+// ---- the on-board computer: arrival time and distance to the destination (cluster-arrival, cluster_arrival.hpp) --------
+carrival::State g_arr;
+int g_arrUnit = 0;
+// one message through the check, then to the cluster; why: the no-route form's reason, for the log
+void arrivalSend(carrival::Act a, const uint8_t* p, long long t, const char* why) {
+    nbt::most::Msg m;
+    const uint16_t cluster = g_kombi;   // read once: the tap may change it
+    carrival::fill(m, cluster, p);
+    const char* bad = carrival::gate(m, cluster);
+    if (bad) {
+        g_arr.off = true;
+        printf("[cluster] on-board computer: refused by its check (%s), nothing more sent until a restart\n", bad);
+        return;
+    }
+    if (!g_most.send(m)) { g_arr.lastMs = t; return; }   // the link is down: tried again after the gap
+    if (a == carrival::kRoute && !g_arr.shown)
+        printf("[cluster] on-board computer: arrival %02u:%02u, distance %u (unit %u)\n", (unsigned)p[5], (unsigned)p[6],
+               ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3], (unsigned)p[4]);
+    else if (a == carrival::kClear) printf("[cluster] on-board computer: cleared (%s)\n", why);
+    carrival::sent(g_arr, a, p, t);
+    usleep(15000);
+}
+// once a loop: with the option, the phone's guidance as want says, and nothing while iDrive's navigation draws
+void arrival(long long t, const Nav& n, bool want, bool bmw) {
+    carrival::Input in;
+    in.on = access(kArrivalFlag, F_OK) == 0;
+    pthread_mutex_lock(&g_mx);
+    g_arrOn = in.on;
+    in.clock = g_clkH >= 0; in.h = g_clkH; in.m = g_clkM; in.s = g_clkS; in.clockAgeMs = t - g_clkAt;
+    pthread_mutex_unlock(&g_mx);
+    if (!in.on && !g_arr.shown) return;   // option off: nothing built, nothing sent
+    in.bmw = bmw; in.guiding = want;
+    in.destM = in.etaS = in.destAgeMs = -1; in.unit = g_arrUnit;
+    if (want) {   // n is read only then (without nav.state it was never filled)
+        in.destM = n.destM; in.etaS = n.etaSec; in.destAgeMs = n.destAt > 0 ? (t > n.destAt ? t - n.destAt : 0) : -1;
+        in.unit = g_arrUnit = carrival::unitFor(n.unit, g_arrUnit);
+    }
+    uint8_t p[carrival::kLen];
+    const carrival::Act a = carrival::step(in, g_arr, t, p);
+    if (a != carrival::kNothing) arrivalSend(a, p, t, !in.on ? "option off" : !want ? "guidance ended" : "no destination");
 }
 // the speed limit sign and alert badge nbt_decoder read off the phone's picture (nbt_sli.h, Rainer Tok's, discussion
 // 56, 2026-12-14): "limit=N\nalert=0|1\n", taken while at most 12 s old, a limit only from 5 to 160
@@ -1936,6 +2092,7 @@ int main(int argc, char** argv) {
     unsigned fillInst = 0;           // --inst HEX: into that area instead of the arrow's pair
     int fillColour = -1;             // --colour HEX: the fill's palette number (else BMW's white)
     std::string textOut;             // --text STRING (with --inst): a text area tried out (below)
+    std::vector<uint8_t> textRaw;    // --textraw HEX (with --inst): the same with the bytes as given (below)
     bool sizes = false;              // --sizes: every area's size asked (below)
     bool palette = false;            // --palette: 32 colours in a grid (below)
     int gvView = 0, gvProg = -1; unsigned gvOut = 0x40;   // --gvprog VIEW,PROGRAM,OUTDIR: one of BMW's programs (below)
@@ -1956,6 +2113,12 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--inst") && i + 1 < argc) fillInst = (unsigned)strtoul(argv[++i], 0, 16);
         else if (!strcmp(argv[i], "--colour") && i + 1 < argc) fillColour = (int)strtoul(argv[++i], 0, 16);
         else if (!strcmp(argv[i], "--text") && i + 1 < argc) textOut = argv[++i];
+        else if (!strcmp(argv[i], "--textraw") && i + 1 < argc) {
+            if (!hexb::parse(argv[++i], textRaw)) {
+                fprintf(stderr, "--textraw: 1 to %u bytes in hex, spaces or commas only between them\n", (unsigned)hexb::kMax);
+                return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--sizes")) sizes = true;
         else if (!strcmp(argv[i], "--palette")) palette = true;
         else if (!strcmp(argv[i], "--gvprog") && i + 1 < argc) sscanf(argv[++i], "%d,%d,%x", &gvView, &gvProg, &gvOut);
@@ -1970,7 +2133,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--bmp") && i + 3 < argc) {   // --bmp VARIANT INST(hex) ROAD   e.g. --bmp 1 18 A66
             bmpVariant = atoi(argv[++i]); bmpInst = (unsigned)strtoul(argv[++i], 0, 16); bmpRoad = argv[++i];
         }
-        else { fprintf(stderr, "usage: %s [--6wa | --6wb] [--f15-hud] [--seconds N] | --bmp VARIANT INST ROAD | --fill X,Y,W,H [--inst HEX] [--colour HEX] | --text STRING --inst HEX | --sizes | --palette | --gvprog VIEW,PROG,OUT | [--6wb] --boxes; --hide 02-08,0A-30 before a test\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s [--6wa | --6wb] [--f15-hud] [--seconds N] | --bmp VARIANT INST ROAD | --fill X,Y,W,H [--inst HEX] [--colour HEX] | --text STRING --inst HEX | --textraw HEXBYTES --inst HEX | --sizes | --palette | --gvprog VIEW,PROG,OUT | [--6wb] --boxes; --hide 02-08,0A-30 before a test\n", argv[0]); return 2; }
+    }
+    if (!textRaw.empty() && (!fillInst || fillInst > 0xFFFF)) {   // never on into the guidance: a running copy does that
+        fprintf(stderr, "--textraw needs --inst HEX\n"); return 2;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
@@ -2135,6 +2301,24 @@ int main(int argc, char** argv) {
         visible(layout.area, false);
         printf("[text] done\n"); fflush(stdout); _exit(0);
     }
+    // --textraw HEXBYTES --inst HEX [--seconds N]: as --text, the bytes after the instance as given: the coding byte (00
+    // UTF-16BE, 01 Latin-1), the text and its end, to see which codings and letters a cluster draws. A 6WB's text areas
+    // lie in 0x17. The answer to the text is logged, an accepted one (op D) too; a refused one is op 9 or F.
+    if (!textRaw.empty()) {
+        const unsigned area = g_6wa ? layout.area : kArea;
+        signal(SIGHUP, onSignal);   // the laptop's connection lost: still emptied and hidden below
+        g_probe = g_probeText = true;
+        visible(area, true);
+        std::vector<uint8_t> b; put16(b, fillInst); b.insert(b.end(), textRaw.begin(), textRaw.end()); send(0x210, b);
+        visible(fillInst, true);
+        printf("[textraw] area 0x%02X, %u bytes: %s, holding %ld s\n", fillInst, (unsigned)textRaw.size(),
+               hexb::text(textRaw).c_str(), seconds ? seconds : 60);
+        for (long i = 0; i < (seconds ? seconds : 60) * 10 && !g_stop; ++i) usleep(100000);
+        text(fillInst, ""); visible(fillInst, false);
+        visible(area, false);
+        usleep(300000);   // time for it to go out before the exit
+        printf("[textraw] done\n"); fflush(stdout); _exit(0);
+    }
     // --fill ... --inst HEX: the rectangle into that area alone (area 0x01 shown, the area emptied and shown)
     if (fill[0] >= 0 && fillInst) {
         g_probe = true;
@@ -2193,6 +2377,12 @@ int main(int argc, char** argv) {
     // the 6WA's arrow and lane pairs' shown buffers
     int drawnKind = gv::kFar, hudStep = 0; long long arrivedAt = 0; unsigned curLane = 0;
     long long linkAt = 0; g_linkChanged = 0;   // the network's last change; the start's own left out
+    std::string charTestFor;   // the demo file's content a character test was begun for, or not
+    if (access(kCharTestFile, F_OK) == 0) {   // a copy before this one ran the test: not again for the same content
+        readDemo();
+        charTestFor = g_demo.text;
+        unlink(kCharTestFile);
+    }
     uint16_t drawnAt = g_kombi;                // where what we drew went
     if (g_6wa && !colourHud && g_probeFktHasC01) mostGet(g_kombi, kFb, 0xC01);   // where the guidance shows now
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
@@ -2203,8 +2393,16 @@ int main(int argc, char** argv) {
             static long long next = 0;
             if (t >= next) {
                 readDemo();
+                if (!demo && g_demo.text != charTestFor) {
+                    charTestFor = g_demo.text;
+                    if (g_ct.on) charTestStop(layout, "the demo file changed", false);
+                    if (g_demo.mode == 4) {   // said at once: the menu shows the last test's end until then
+                        g_ct.start(g_demo.seconds);
+                        charTestSay(chartest::running(g_ct));
+                    }
+                }
                 if (g_6wa) readTune();
-                next = t + (g_demo.mode ? 100 : 2000);
+                next = t + (g_demo.mode && (g_demo.mode != 4 || g_ct.on) ? 100 : 2000);
             }
         }
         {   // day / night or the drive mode changed: the KOMBI keeps each part in the colour it had when its setter came
@@ -2216,8 +2414,9 @@ int main(int argc, char** argv) {
             if (t >= next) {
                 next = t + 1000;
                 std::string now;
-                static const char* const kFiles[] = {"/fs/ram3/nbt-aa-headlights", "/fs/ram3/nbt-aa-drivemode"};
-                for (int i = 0; i < 2; ++i) {
+                // the lights, the drive mode, and the car's day / night signal, which the KOMBI's look follows
+                static const char* const kFiles[] = {"/fs/ram3/nbt-aa-headlights", "/fs/ram3/nbt-aa-drivemode", NBT_DAY_NIGHT_SIGNAL};
+                for (int i = 0; i < 3; ++i) {
                     char b[160] = "";
                     if (FILE* fp = fopen(kFiles[i], "r")) { size_t k = fread(b, 1, sizeof(b) - 1, fp); b[k] = 0; fclose(fp); }
                     now += b; now += '|';
@@ -2230,7 +2429,7 @@ int main(int argc, char** argv) {
                 // a 6WB in a car coded for a 6WA (a retrofit, discussions 156 and 301): from here on as with cluster-6wa. A
                 // head-up display that answers (asked for 10 s) with a size of its own shows our guidance already: left as it
                 // is, and so is one set in hud.on (never asked for: g_hudFound)
-                if (!forceCluster && !g_6wa && g_has17 && (!g_hudDev || (g_hudFound && g_hudSame)) && t - t0 > 12000 && access(kCoded6wa, F_OK) == 0) {
+                if (!g_ct.on && !forceCluster && !g_6wa && g_has17 && (!g_hudDev || (g_hudFound && g_hudSame)) && t - t0 > 12000 && access(kCoded6wa, F_OK) == 0) {
                     printf("%9.3f [cluster] a 6WB, but iDrive is coded for a 6WA: the arrows into 0x05 / 0x06\n", t / 1000.0);
                     if (shown) visible(kArea, false);
                     g_6wa = g_small6wa = true; g_hudProbe = 0; g_hudDev = 0; shown = false;
@@ -2239,7 +2438,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        const bool liveDemo = !demo && g_demo.mode != 0;
+        const bool liveDemo = !demo && g_demo.mode != 0 && g_demo.mode != 4;   // the character test draws by itself (below)
         if (liveDemo && g_demo.mode == 3) {   // the colour test: guiding, without a manoeuvre, distance or street
             n = Nav(); haveNav = true; n.mtime = (long)time(0);
             n.status = 1; n.type = kColourTest; n.type2 = -1; n.dist = -1; n.hasAngle = false; n.angle = 0;
@@ -2281,7 +2480,12 @@ int main(int argc, char** argv) {
         const bool bmw = t < g_bmwUntil;
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
         const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || liveDemo || aaRunning()) &&
-                          access(kNavOff, F_OK) != 0;
+                          access(kNavOff, F_OK) != 0 && !g_ct.on;
+        static bool plainStreets = false;
+        if ((access(kPlainFlag, F_OK) == 0) != plainStreets) {   // live: the street shown is sent again
+            plainStreets = !plainStreets; shownStreet = "\x01";
+            printf("[cluster] plain letters in streets: %s\n", plainStreets ? "on" : "off");
+        }
         // the MOST network went away and came back (ignition off, engine start; the head unit stays on): the KOMBI hides
         // every area and empties it then (16E6 0x801709CC) and waits for its navigation to draw anew: everything drawn
         // again 3 s after the last change (the KOMBI sends its own data again within 1 s: car log 2026-12-18)
@@ -2290,6 +2494,7 @@ int main(int argc, char** argv) {
             if (g_hudDev == drawnAt) g_hudDev = g_kombi;
             drawnAt = g_kombi;
             g_refused = 0; shown = false;
+            g_ct.again();
             if (g_6wa && !colourHud && !plainOnly) {
                 ask15 = true;
                 if (!g_probeFktDone) mostGet(g_kombi, kFb, 0x000);
@@ -2300,7 +2505,7 @@ int main(int argc, char** argv) {
         }
         if (want && linkAt && t - linkAt >= 3000) {
             printf("%9.3f [cluster] the MOST network was away: everything drawn again\n", t / 1000.0);
-            linkAt = 0; shown = false;
+            linkAt = 0; shown = false; g_arr.again = true;   // the on-board computer's row too (arrival())
         }
         // The same cluster refused area 0x15 with an ErrorAck at one start and answered 286 x 150 at the next (denisvmedia's
         // F10, two starts 10 minutes apart, discussion 102): asked again while a phone session runs, every 5 s for a minute,
@@ -2308,7 +2513,7 @@ int main(int argc, char** argv) {
         // F11 refused it at one start and answered at another (discussion 383), and only its answer tells that the arrows go into
         // 0x05 / 0x06 (below). In turns, never both at once: an Error (F) does not say which area it is about
         const bool ask17 = cdetect::ask17(forceCluster == 1, g_has17, colourHud, g_listStart);
-        if ((ask15 || ask17) && !bmw) {
+        if ((ask15 || ask17) && !bmw && !g_ct.on) {   // the character test keeps its layout to its end, here and below
             static int asked = 0; static long long next = 0;
             if (ask15 && g_probe15 == 1) {
                 printf("%9.3f [cluster] area 0x15: 286 x 150 now (asked again %d times), the colour HUD layout from here on\n", t / 1000.0, asked);
@@ -2329,7 +2534,7 @@ int main(int argc, char** argv) {
             }
         }
         // its function list came later: a forced 6WA, or one that was not awake at the start
-        if (g_6wa && !colourHud && !plainOnly && !bmw && g_listStart == cdetect::kWideList) {
+        if (g_6wa && !colourHud && !plainOnly && !bmw && !g_ct.on && g_listStart == cdetect::kWideList) {
             printf("%9.3f [cluster] its function list ends in C00-C07: the colour HUD layout from here on\n", t / 1000.0);
             if (shown) { hide6wa(layout); visible(layout.area, false); }
             layout = kF15Hud; colourHud = true;
@@ -2337,14 +2542,14 @@ int main(int argc, char** argv) {
         }
         // refused by its fields: not a plain 6WA, whatever it said about area 0x15 (nothing of ours shows, so nothing is lost).
         // Only without a list: one that names a plain 6WA counts more than a few refusals (denisvmedia, PR 304)
-        if (g_6wa && !g_listStart && !colourHud && !plainOnly && !g_small6wa && !bmw && g_refused >= cdetect::kRefusals) {
+        if (g_6wa && !g_listStart && !colourHud && !plainOnly && !g_small6wa && !bmw && !g_ct.on && g_refused >= cdetect::kRefusals) {
             printf("%9.3f [cluster] the plain layout's fields are refused (%u times): the colour HUD layout from here on\n", t / 1000.0, g_refused);
             if (shown) { hide6wa(layout); visible(layout.area, false); }
             layout = kF15Hud; colourHud = true;
             ask15 = false; shown = false;
         }
         // cluster-6wa on a cluster that has the 6WB's area: a 6WB whose navigation draws a 6WA's areas (cdetect::has17)
-        if (forceCluster == 1 && g_has17 && !g_small6wa && !colourHud) {
+        if (forceCluster == 1 && g_has17 && !g_small6wa && !colourHud && !g_ct.on) {
             printf("%9.3f [cluster] forced 6WA on a 6WB: the arrows into 0x05 / 0x06\n", t / 1000.0);
             if (shown) hide6wa(layout);
             g_small6wa = true; shown = false;
@@ -2676,7 +2881,7 @@ int main(int argc, char** argv) {
                 }
                 const std::string topText = streetOf(n.road);
                 if (layout.street) {   // colour HUD: the top line, about 22 columns
-                    if (topText != shownStreet) { hudText(layout.street, ctext::fitStreet(ctext::codePoints(topText), 22)); shownStreet = topText; }
+                    if (topText != shownStreet) { hudText(layout.street, ctext::fitStreet(ctext::codePoints(topText), 22, ctext::width, plainStreets)); shownStreet = topText; }
                 }
                 if (plain6waBar()) {   // BMW's bar 0x16 as on the 6WB: from its MAIN point (gvBar), hidden before it and at a destination
                     if (ph >= 3 && btype != 3) {
@@ -2686,7 +2891,7 @@ int main(int argc, char** argv) {
                     } else if (barShown) { visible(k6waWideBar, false); barShown = false; lastBar = -1; }
                 }
                 if (!layout.street) {   // a plain 6WA's street line 0x02, 18 columns (none: empty)
-                    const std::string street = ctext::street(topText, k6waStreetCols);
+                    const std::string street = ctext::street(topText, k6waStreetCols, plainStreets);
                     if (street != shown6waStreet) { streetText(k6waStreet, street); shown6waStreet = street; }
                 }
                 if (layout.bar) {   // the colour layout: BMW's bar (gvBar), hidden before MAIN as BMW hides it (KontraCity, 102).
@@ -2779,7 +2984,7 @@ int main(int argc, char** argv) {
                 const bool picture = !sh.empty() || limit > 0 || alert || (g_hudBitmaps && (hl > 0 || ha));
                 const std::string name = sh.empty() ? road : withoutShield(road, sh);
                 std::vector<unsigned> words = ctext::fitStreet(ctext::codePoints(name), picture ? ctext::k6wbStreetPxPicture
-                                                                                                : ctext::k6wbStreetPx, ctext::px6wb);
+                                                                                                : ctext::k6wbStreetPx, ctext::px6wb, plainStreets);
                 const std::string street = ctext::coded(words);
                 if (street != shownStreet) { OneTerminal cluster(false); streetText(kStreet, street); shownStreet = street; }
                 if (g_hudDev) {
@@ -2821,6 +3026,26 @@ int main(int argc, char** argv) {
             } else { printf("[cluster] handing the cluster to the iDrive navigation\n"); g_guidanceSent = false; }
             shown = false;
         }
+        // the character test: the phone's picture is down (just above, HUD too) and comes back whole after it, as at a show
+        if (g_ct.on && bmw) charTestStop(layout, "the iDrive navigation draws", true);
+        if (g_ct.on) {
+            const ClusterAlone alone;
+            g_refused = 0;   // a coding the cluster refuses says nothing about our layout
+            if (linkAt && t - linkAt >= 3000) {   // the network was away: the KOMBI has emptied everything (above)
+                linkAt = 0; g_arr.again = true;
+                g_ct.again();
+            }
+            const chartest::Pass::Act a = g_ct.step(t);
+            if (a == chartest::Pass::kPrepare) charTestPrepare(layout);
+            else if (a == chartest::Pass::kShow) charTestShow(layout);
+            else if (a == chartest::Pass::kEmpty) charTestEmpty(layout);
+            else if (a == chartest::Pass::kEnd) {
+                charTestHide(layout);
+                printf("[chartest] done\n");
+                charTestSay("state=done\n");
+            }
+        }
+        if (!demo) arrival(t, n, want && !liveDemo, bmw);   // the web page's demo: no phone values, as without guidance
         sceneFlush(nowMs());
         usleep(100000);   // 100 ms poll: ~75 ms less average lag between nav.state / speedlimit and cluster update
     }
@@ -2836,6 +3061,15 @@ int main(int argc, char** argv) {
             if (drawnKind != gv::kFar) { clearInst(kGvArrow); visible(kGvArrow, false); }
             visible(kBar, false);
         }
+        usleep(300000);
+    }
+    if (g_ct.on) {
+        charTestStop(layout, "the program ends", nowMs() < g_bmwUntil);
+        usleep(300000);
+    }
+    uint8_t arrEnd[carrival::kLen];
+    if (carrival::clearAtEnd(g_arr, nowMs() < g_bmwUntil, arrEnd)) {   // as above: time for it to go out before the exit
+        arrivalSend(carrival::kClear, arrEnd, nowMs(), "the end");
         usleep(300000);
     }
     printf("[cluster] end\n");
