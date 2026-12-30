@@ -380,7 +380,7 @@ On a PC (WSL / Linux, gcc; the build lines are in the files' headers):
   RSN refused.
 - `src/wifi/test_wifi_usb_host.c` (12 checks): `wifi_usb.c` against a pretend USB stack: 20000 transfers, each once and in
   order, the next read always with the stack before one is looked at; errors, refusals, the end with a read under way.
-- `src/wifi/test_wifi_hwcrypto_host.c` (82 checks): the RTL8821AU's CCMP with the whole nbt_wifi and its driver on a pretend
+- `src/wifi/test_wifi_hwcrypto_host.c` (90 checks): the RTL8821AU's CCMP with the whole nbt_wifi and its driver on a pretend
   stick (registers, key memory, transmit queue, descriptors) and a phone that checks each frame: the key's words and their
   order, the descriptors' bits, the key taken out only after the last frame for it, the way back, failing and slow register
   writes, 40 sessions in any order with nothing in the clear. Built a second time with the sources from before, it shows that

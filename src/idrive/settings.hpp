@@ -70,17 +70,18 @@ static inline void slotVersion(char slot,char* out,size_t size) {
 }
 enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
-            kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
+            kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs, kFlagMeasure,
             kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlag500mA, kFlagMini, kFlagCarGps,
-            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlagMenuHome, kFlags };
+            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlagMenuHome,
+            kFlagClusterArrival, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
                                      "tel-to-carplay","favourites-first","nav-to-phone","resume-off",
-                                     "voice-off","media-to-phone","session-logs","resume-back",
+                                     "voice-off","media-to-phone","session-logs","measure-perf","resume-back",
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
-                                     "decoder.panelpage2","touchpad","ssh-server","menu-home"};
+                                     "decoder.panelpage2","touchpad","ssh-server","menu-home","cluster-arrival"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
 // 2026-12-21 (owner: devices are chosen one by one, the cluster's options are automatic) also gate-on ("Connect
 // automatically"), wifi.off, wifi-onboard.on, bmw-to-fav8 (now bmw-app), hud-lanes, hud.on, hud-modern-3d,
@@ -122,11 +123,11 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {736,788,kFlagRounded,true},
                     {739,782,kFlagFavFirst,true},
                     {903,904,kFlagResumeOff,false},{906,907,kFlagVoiceOff,false},{909,910,kFlagTouchpad,true},
-                    {1092,1093,kFlagSessionLogs,true},{1108,1109,kFlagResumeBack,true},
+                    {1092,1093,kFlagSessionLogs,true},{4532,6131,kFlagMeasure,true},{1108,1109,kFlagResumeBack,true},
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4407,4408,kFlagAltOverlay,true},{4417,4418,kFlagClusterArrival,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
@@ -138,10 +139,11 @@ const Forward kForwards[]={{kFlagMediaPhone,"MEDIA button","Opens current music 
 const int kForwardCount=sizeof(kForwards)/sizeof(kForwards[0]);
 const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=4172;
 // rows greyed out while another flag is there (set) or not (!set): "Phone button shows Favourites first" while the
-// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" while the directions are off, Dead
-// reckoning without the car's GPS
+// telephone is always kept (the CarPlay-only call mode only), "Show speed limit" and "Arrival time and
+// distance in the cluster" while the directions are off, Dead reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
-const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarGps,false},{4410,kFlagPromptsMute,true}};
+const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4416,kFlagNavOff,true},{3100,kFlagCarGps,false},
+                         {4410,kFlagPromptsMute,true}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it
@@ -167,7 +169,7 @@ const char* const kSideAbout[]={"Adjusts image based on steering wheel positioni
                                 "Driver sits on the right"};
 const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
 const char* const kSchemeShown[]={"Automatic","Always Light","Always Dark"};
-const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on","Suggests light mode at all times",
+const char* const kSchemeAbout[]={"Follows the instrument cluster or the lights","Suggests light mode at all times",
                                   "Suggests dark mode at all times"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
 const char* const kAudioSourceShown[]={"Automatic","Legacy"};

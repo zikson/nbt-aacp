@@ -31,6 +31,7 @@
 #include "aa_video_capture.h"
 #include "aa_wifi.h"
 #include "nbt_devices.h"
+#include "nbt_status.h"
 #include "../wifi/wifi_link.h"
 
 #define AA_WIFI_PORT 5277
@@ -381,10 +382,13 @@ int nbt_aa_wifi_run(const char* sock_path, const char* prefix)
             }
         }
         if (peer_fd >= 0) {
+            struct nbt_status phone = {"phone", ""};   /* Developer Options > Status */
             unlink(NBT_AA_PHONE);   /* it came: from here on this is a session */
             send_record(WL_SESSION, "\1", 1);
             aa_tcp_setup_session(peer_fd);
+            nbt_status_set(&phone, "Android Auto, Wi-Fi");
             rc = nbt_video_capture_run(aa_tcp_transfer, &peer_fd, prefix ? prefix : "/fs/ram3/nbt-aa-wifi");
+            nbt_status_clear(&phone);
             aa_tcp_close(peer_fd);
             peer_fd = -1;
             printf("AA_WIFI_SESSION_END rc=%d\n", rc);

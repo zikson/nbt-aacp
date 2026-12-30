@@ -32,6 +32,8 @@ static int logLine(const char* format, ...) {
     everLogged += line;
     return 0;
 }
+#define NBT_STATUS_DIR AA_CHACHA_DIR "/status"
+#include "nbt_status.h"   // before printf is another word: its attributes say printf
 #define printf logLine
 #include "aa_cryptor_mbedtls.cpp"
 #undef printf
@@ -114,6 +116,7 @@ struct Phone {
 
 static const char *certFile, *keyFile;
 static std::vector<unsigned> offered;   // the ciphers in the last ClientHello
+static std::string shown;               // what the page Status had for the connection
 
 static void readHello(const Bytes& hello) {
     offered.clear();
@@ -137,6 +140,8 @@ static std::string connect(const char* name, const int* suites, How how = Answer
     Phone phone(certFile, keyFile, suites);
     Bytes out;
     logged.clear();
+    shown.clear();
+    check("no line on the page Status without a connection", !there(NBT_STATUS_DIR "/tls"));
     check("the unit's side is set up", unit.init() && unit.chachaTryMs() == -1);
     if (!unit.startHandshake(out)) return "";
     readHello(out);
@@ -190,6 +195,10 @@ static std::string connect(const char* name, const int* suites, How how = Answer
     }
     const std::string cipher = mbedtls_ssl_get_ciphersuite(&phone.ssl);
     check("the log names the cipher", said(("[TLS] cipher " + cipher + "\n").c_str()));
+    char text[NBT_STATUS_TEXT];
+    long pid;
+    long long since;
+    if (nbt_status_parse(get(NBT_STATUS_DIR "/tls").c_str(), &pid, &since, text) && pid == static_cast<long>(getpid())) shown = text;
     return cipher;
 }
 
@@ -200,6 +209,7 @@ static void ordinaryPhone() {
     for (int i = 0; i < 3; ++i) {
         check("ChaCha20 although the phone would rather have AES", connect("A", kAesFirst) == chacha && offeredAlone());
         check("... the log says so", said("[TLS] offering ChaCha20-Poly1305 alone\n"));
+        check("... and the page Status", shown == "ChaCha20-Poly1305");
         check("... nothing on flash, nothing left in RAM", !there(kFile) && !there(kTry));
     }
     connect("B", kOld);   // now there is a file, with another phone in it
@@ -216,6 +226,7 @@ static void refusingPhone(How how) {
     for (int i = 0; i < 4; ++i) {
         check("AES from then on, also after restarts", connect("B", kOld) == aes && offeredUsual());
         check("... the log says why", said("[TLS] offering the usual ciphers: this phone does not take ChaCha20 alone\n"));
+        check("... and the page Status", shown == "AES-128-GCM, phone refused ChaCha20");
         restart();
     }
     check("... and not written again", file.still());
@@ -226,6 +237,7 @@ static void noEnd(How how) {
     check("no end of the handshake", connect("A", kAesFirst, how).empty() && offeredAlone() && there(kTry) && !there(kFile));
     check("... the next one: the usual ciphers", connect("A", kAesFirst) == aes && offeredUsual());
     check("... the log says why", said("[TLS] offering the usual ciphers this once: the last handshake with ChaCha20 alone had no end\n"));
+    check("... the page Status calls that no refusal", shown == "AES-128-GCM");
     check("... kept over a restart", there(kFile) && !there(kTry));
     restart();
     check("... the one after it: ChaCha20 alone once more", connect("A", kAesFirst) == chacha && offeredAlone());
@@ -345,6 +357,7 @@ static void offSwitch() {
     check("switched off: the phone picks", connect("A", kAesFirst) == aes && offeredUsual());
     std::vector<unsigned> list = offered;
     check("... the log says why", said("[TLS] offering the usual ciphers: aa-chacha20-off\n"));
+    check("... the page Status has the cipher alone", shown == "AES-128-GCM");
     check("... for one that refused too", connect("B", kOld) == aes && offered == list);
     connect("A", kAesFirst, Silent);
     connect("C", kAesFirst, Silent);
@@ -355,6 +368,18 @@ static void offSwitch() {
     for (const int* s = mbedtls_ssl_list_ciphersuites(); *s; ++s)
         for (size_t i = 0; i < list.size(); ++i) known += list[i] == static_cast<unsigned>(*s);
     check("... all of it Mbed TLS's own", known == list.size() - 1);   // and the renegotiation mark
+}
+static void otherCiphers() {   // on the page Status
+    static const int k256[] = { MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 0 }, kCbc[] = { MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, 0 };
+    fresh();
+    put(kOff, "");
+    check("AES-256-GCM", !connect("A", k256).empty() && shown == "AES-256-GCM");
+    const std::string cbc = connect("A", kCbc);
+    check("one without a short name: its long one", !cbc.empty() && shown == cbc);
+    fresh();
+    connect("B", kOld);
+    check("a phone that refused and then picks it", connect("B", kAesFirst + 1) == chacha && shown == "ChaCha20-Poly1305");
+    check("none left when the connection is over", !there(NBT_STATUS_DIR "/tls"));
 }
 static void killedProgram() {
     fresh();
@@ -390,6 +415,7 @@ int main(int argc, char** argv) {
     damagedFile();
     notWritable();
     offSwitch();
+    otherCiphers();
     killedProgram();
 
     // the phone's name is in no log and no file

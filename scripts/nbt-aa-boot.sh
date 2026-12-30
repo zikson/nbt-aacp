@@ -7,6 +7,10 @@
 # ($P), shared by both slots. By hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/slot-a/boot.sh
 # Hardware video path (VideoApp, car-proven 2026-11-07), iDrive controller (nbt_knob), RAM only at runtime.
 # Disable everything: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled (the loader then loads no plugin either)
+# local test build: no cores, the microphone on, sound writer at its default priority 21
+ulimit -c 0
+export NBT_MIC=1
+export NBT_A2I_PRIO=21
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-aa-native
@@ -228,6 +232,14 @@ if test -e $P/web-server -o -e $P/ssh-server && test -f $S/web-server.sh; then
   echo 'web server: on'
 fi
 
+# "Measure performance" (Developer Options > Status > Performance; measure-perf in the package, off by default): nbt_perf reads
+# the CPU use of our programs and of BMW's map and iDrive while the box is ticked, and ends by itself when it is not. One at a
+# time: one still running from the start before goes on, this one ends
+if test -e $P/measure-perf -a -f $S/nbt_perf; then
+  (sleep 30; exec $S/nbt_perf) </dev/null >/dev/null 2>&1 &
+  echo 'measure performance: on'
+fi
+
 # optional passive MOST trace of the cluster graphics terminal (FBlock 0x82) right after the start, when the NBT creates
 # its drawing instances (touch $P/trace-most; writes $L/most-boot-82.txt, 4 minutes, observe only)
 if test -e $P/trace-most -a -x $R/nbt_knob; then
@@ -257,6 +269,7 @@ fi
       tail -1000 /fs/ram3/nbt-aa-plugin.log > $L/nbt-aa-plugin.log 2>/dev/null
       if test -z "$NBT_AA_LOG_DIR"; then
         cp $R/native.log $L/ 2>/dev/null
+        for f in perf.log perf.log.1; do test -f $R/$f && cp $R/$f $L/; done   # Measure performance
         for k in capture decoder hwvideo carplay nbt_decoder; do
           f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
           if test -n "$f"; then cp $f $L/$k-last.log; fi

@@ -4,6 +4,7 @@
 // New backend: bounded memory BIOs, TLS 1.2, the phone's certificate is logged but accepted whatever it is.
 // No embedded keys and no system TLS library replacement.
 #include "aa_cryptor.hpp"
+#include "../../src/android_auto/nbt_status.h"   // from here and from reference/src, where the build has this file
 #include <mbedtls/ssl.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ctr_drbg.h>
@@ -218,9 +219,19 @@ struct AACryptor::State {
     }
 };
 
+/* Developer Options > Status: the cipher in use */
+static struct nbt_status g_tls_status = {"tls", ""};
+static const char* shortName(const char* suite) {
+    static const char* const kNames[][2] = { { "CHACHA20", "ChaCha20-Poly1305" }, { "AES-256-GCM", "AES-256-GCM" },
+                                             { "AES-128-GCM", "AES-128-GCM" } };
+    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i)
+        if (strstr(suite, kNames[i][0])) return kNames[i][1];
+    return suite;
+}
+
 AACryptor::AACryptor() : state_(NULL) { error_[0] = 0; }
 AACryptor::~AACryptor() { cleanup(); }
-void AACryptor::cleanup() { delete state_; state_ = NULL; }
+void AACryptor::cleanup() { nbt_status_clear(&g_tls_status); delete state_; state_ = NULL; }
 bool AACryptor::failure(const char* operation, int code) {
     char detail[128];
     mbedtls_strerror(code, detail, sizeof(detail));
@@ -326,6 +337,8 @@ bool AACryptor::handshake(std::vector<uint8_t>& out) {
         const char* suite = mbedtls_ssl_get_ciphersuite(&state_->ssl);
         state_->counter = suite && (strstr(suite, "-GCM-") || strstr(suite, "-CCM"));
         printf("[TLS] cipher %s\n", suite ? suite : "unknown");
+        nbt_status_set(&g_tls_status, "%s%s", suite ? shortName(suite) : "unknown",
+                       state_->remembered == 'x' && !(suite && strstr(suite, "CHACHA20")) ? ", phone refused ChaCha20" : "");
         state_->completed();
         state_->complete = true;
         return true;
