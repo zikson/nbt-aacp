@@ -209,7 +209,7 @@ static void frame_in(const unsigned char* f, unsigned n)
 static void* link_thread(void* arg)
 {
     static struct wl_reader r;
-    unsigned char b[4096];
+    static unsigned char b[16384];   /* what nbt_wifi sends at once */
     int said = 0;
     const char* path = g_sock_path && *g_sock_path ? g_sock_path
                        : getenv("NBT_WIFI_SOCKET") ? getenv("NBT_WIFI_SOCKET")

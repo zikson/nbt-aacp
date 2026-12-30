@@ -236,6 +236,7 @@ static unsigned char g_lq[LINKQ];
 static unsigned g_lq_at, g_lq_n, g_lq_most, g_lq_dropped;   /* with g_link_m; the most and the dropped of these 30 s */
 static pthread_cond_t g_lq_c = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t g_send_m = PTHREAD_MUTEX_INITIALIZER;   /* a send in link_writer(); taken after g_link_m */
+static int g_rx_batch;   /* with g_ap_m: rx_thread is at a frame; it wakes link_writer() itself (link_wake) */
 
 static void link_send(unsigned type, const void* p, unsigned n)
 {
@@ -252,9 +253,20 @@ static void link_send(unsigned type, const void* p, unsigned n)
             g_lq_n += k;
             if (g_lq_n > g_lq_most)
                 g_lq_most = g_lq_n;
-            pthread_cond_signal(&g_lq_c);
+            if (type != WL_FRAME_TO_STACK || !g_rx_batch || g_lq_n > LINKQ / 4)
+                pthread_cond_signal(&g_lq_c);
         }
     }
+    pthread_mutex_unlock(&g_link_m);
+}
+
+/* A USB transfer holds several frames: they go to nbt_carplay in one send, as each send is work for BMW's network
+ * stack. rx_thread calls this after a transfer's last frame, and before it waits for another thread or the stick. */
+static void link_wake(void)
+{
+    pthread_mutex_lock(&g_link_m);
+    if (g_lq_n)
+        pthread_cond_signal(&g_lq_c);
     pthread_mutex_unlock(&g_link_m);
 }
 
@@ -418,6 +430,8 @@ static int ap_send(void* ctx, const unsigned char* f, unsigned n, int mgmt, int 
 {
     unsigned char b[RTWN_TX_DESC_SIZE + 2400];
     (void)ctx;
+    if (g_rx_batch)
+        link_wake();   /* the stick takes its time */
     if (g_rtw88) {
         const int hw_enc = !mgmt && (f[1] & 0x40) && g_ap.sta.hw_ccmp;
         return rtw88_nbt_tx(f, n, hw_enc);   /* rate and guard interval: the firmware's rate adaptation */
@@ -572,8 +586,13 @@ static unsigned long long g_rx_transfers, g_rx_frames, g_rx_c2h;
 static void rx_frame_ex(const unsigned char* f, unsigned n, int hw_decrypted)
 {
     ++g_rx_frames;
-    pthread_mutex_lock(&g_ap_m);
+    if (pthread_mutex_trylock(&g_ap_m)) {   /* another thread is sending to the stick */
+        link_wake();
+        pthread_mutex_lock(&g_ap_m);
+    }
+    g_rx_batch = 1;
     ap_rx_ex(&g_ap, f, n, hw_decrypted);
+    g_rx_batch = 0;
     pthread_mutex_unlock(&g_ap_m);
 }
 
@@ -601,7 +620,9 @@ static void* rx_thread(void* arg)
                 break;
             at += used;
         }
+        link_wake();
     }
+    link_wake();   /* the stick went: rtw88_nbt_rx() may have had frames all the same */
     return 0;
 }
 

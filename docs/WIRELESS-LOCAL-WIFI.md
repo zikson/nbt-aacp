@@ -320,7 +320,8 @@ Nothing on the way waits for anything slower (every stick). A stick keeps what i
 fit is lost although the iPhone sent it well.
 - `wifi_usb.c` gives the next read to the USB stack as soon as one is over, before anybody looks at what came.
 - What goes to nbt_carplay waits in a ring of 512 KB for a thread of its own: its socket holds some 8 KB, and with
-  nbt_carplay busy the thread that reads the stick stood still with it.
+  nbt_carplay busy the thread that reads the stick stood still with it. That thread is woken once for all frames of a USB
+  transfer and sends them together, as each send is work for BMW's network stack; every other record goes at once.
 - The threads run before the head unit's pages and the picture's decoding (10 and 11): the USB library's 21, reading the
   stick 20, to and from nbt_carplay 19.
 
@@ -385,6 +386,8 @@ On a PC (WSL / Linux, gcc; the build lines are in the files' headers):
   order, the descriptors' bits, the key taken out only after the last frame for it, the way back, failing and slow register
   writes, 40 sessions in any order with nothing in the clear. Built a second time with the sources from before, it shows that
   with `wifi-no-hwcrypto` every control transfer, frame and log line is the same.
+- `src/wifi/test_wifi_batch_host.c` (34 checks): the whole nbt_wifi with its threads between a pretend stick and a pretend
+  nbt_carplay: one wake-up for the frames of a USB transfer, nothing else held back, every frame in order or counted as dropped.
 - `src/android_auto/test_usb_sticks_host.c`: native_service knows every stick of `WUSB_IDS` (the access point never
   starts for one it does not know).
 - `src/wifi/rtw88/test_kcompat_host.c`: `kcompat.h` against the kernel's definitions where rtw88 depends on their
