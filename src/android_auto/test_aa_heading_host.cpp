@@ -229,6 +229,9 @@ static void not_taught()
     check("the gear D, ? (manual gearbox), none", !aa_heading_reverse("p 100\ng 200 D\n") &&
                                                   !aa_heading_reverse("g 200 ?\n") && !aa_heading_reverse("p 100\n") &&
                                                   !aa_heading_reverse(""));
+    check("the gear, empty lines behind the text (in_place.h)",
+          aa_heading_reverse("p 100\ng 200 R\ns 300 1000\n\n\n\n") == 1 && !aa_heading_reverse("g 200 ?\n\n\n") &&
+              !aa_heading_reverse("\n\n"));
 }
 
 static void unknown()

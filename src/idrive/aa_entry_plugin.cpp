@@ -27,6 +27,7 @@
 #include "pdc_state.hpp"
 #include "call_cover.hpp"
 #include "vehicle_feed.hpp"
+#include "in_place.h"
 #include "dr_page.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
@@ -581,8 +582,7 @@ bool g_gpsOn=false;
 vfeed::Feed g_vehicle;
 void vehicleFile(){
     char b[800];const size_t n=vfeed::text(g_vehicle,b,sizeof(b));
-    const int fd=open("/fs/ram3/nbt-aa-vehicle.new",O_WRONLY|O_CREAT|O_TRUNC,0644);
-    if(fd>=0){write(fd,b,n);close(fd);rename("/fs/ram3/nbt-aa-vehicle.new","/fs/ram3/nbt-aa-vehicle");}
+    in_place("/fs/ram3/nbt-aa-vehicle",b,n,sizeof(b));
 }
 bool onGear(void*,const bmw::BasicString<unsigned short>& v){
     cdsLog("driving.gear","/fs/ram3/nbt-aa-gear",v);
@@ -948,9 +948,8 @@ bool gpsLine(const char* pos,const char* ext,const char* speed,char* out,size_t 
 template<int I> bool onGps(void*,const bmw::BasicString<unsigned short>& v){
     cdsText(v,g_gps[I],sizeof(g_gps[I]));
     char line[96];
-    const int fd=gpsLine(g_gps[0],g_gps[1],g_trip[6]/*driving.speedActual*/,line,sizeof(line))?open("/fs/ram3/nbt-aa-gps.new",O_WRONLY|O_CREAT|O_TRUNC,0644):-1;
-    if(fd>=0){write(fd,line,strlen(line));close(fd);rename("/fs/ram3/nbt-aa-gps.new","/fs/ram3/nbt-aa-gps");   // whole, as onTrip
-        vfeed::gps(g_vehicle,now_ms());vehicleFile();}
+    if(gpsLine(g_gps[0],g_gps[1],g_trip[6]/*driving.speedActual*/,line,sizeof(line))&&
+       in_place("/fs/ram3/nbt-aa-gps",line,strlen(line),sizeof(line))){vfeed::gps(g_vehicle,now_ms());vehicleFile();}
     return true;
 }
 bool (*const kGpsFns[2])(void*,const bmw::BasicString<unsigned short>&)={&onGps<0>,&onGps<1>};
