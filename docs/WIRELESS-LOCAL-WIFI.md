@@ -52,6 +52,9 @@ car's Bluetooth by itself: it registers Apple's iAP UUID with the car's Bluetoot
 once that is connected to the car, which makes `/dev/IAP1`. Before, only BMW's own software did that, and only with the
 head unit coded `BTAS_IAP` = `aktiv`. A car that is coded so keeps working: the channel is then left to BMW's software
 (btlink.log: `the iPhone's iAP: there already`). `python scripts\nbt_read_coding.py` reads the coding (read only).
+Which ticked phone is an iPhone is not known at first, so each one that is connected is asked for the channel. A phone that
+has asked for Android Auto is none: `nbt_btlink` writes `android` into its tick's file once and does not ask it any more,
+until it is unticked.
 
 ## The programs
 
@@ -60,7 +63,7 @@ head unit coded `BTAS_IAP` = `aktiv`. A car that is coded so keeps working: the 
 | `nbt_wifi` (`src/wifi/`) | The stick: finds it (also plugged in later), loads Realtek's firmware, programs the chip (power, MAC / BB / RF tables, channel and Tx power, beacons; `src/wifi/rtwn/`, ported from FreeBSD's rtwn(4) driver), and runs the access point (`wifi_ap.c`: beacons, probe answers, open authentication, association with HT 20 MHz and WMM, WPA2-PSK with CCMP, power save, one station), DHCP (`wifi_dhcp.c`) and the socket to nbt_carplay (`wifi_link.c`). When the stick goes, it takes the access point down and waits for it again |
 | `nbt_carplay --wireless-local` (`src/carplay/`) | The lwIP interface over nbt_wifi's socket (`cp_wifi.c`, 192.168.105.1/24), iAP2 over `/dev/IAP1` (`cp_bt.c`), mDNS and the connect request (`cp_mdns.c`), then the wireless session as with the board |
 | `nbt_iapgate` (`src/carplay/nbt_iapgate.c`) | Registered in front of `/dev/IAP1`: lets only nbt_carplay open it (the open goes on to BMW's device), refuses BMW's iPod driver (`io-fs-media -dipod` with the serial transport, EACCES), so the iPhone's iAP channel is ours |
-| `nbt_btlink` (`src/android_auto/nbt_btlink.c`, `aa_bt.c`) | The phones over the car's Bluetooth stack (`/dev/scp_pss`): opens the iAP channel to a ticked, connected iPhone while nbt_carplay waits, and offers Android phones the wireless Android Auto service ([WIRELESS-ANDROID-AUTO.md](WIRELESS-ANDROID-AUTO.md)). Which phone comes decides which program runs |
+| `nbt_btlink` (`src/android_auto/nbt_btlink.c`, `aa_bt.c`) | The phones over the car's Bluetooth stack (`/dev/scp_pss`): opens the iAP channel to a ticked, connected iPhone while nbt_carplay waits (a phone that has asked for Android Auto once is not asked), and offers Android phones the wireless Android Auto service ([WIRELESS-ANDROID-AUTO.md](WIRELESS-ANDROID-AUTO.md)). Which phone comes decides which program runs |
 | `native_service` | Starts and stops them (below) |
 
 ## How a session goes
@@ -224,9 +227,9 @@ start: `BMW NBT` until the next one. Until 2026-12-17 the name was `NBT-CarPlay`
 by itself. A `wifi.conf` with `ssid=NBT-CarPlay` in it keeps that name.
 
 A wrong value: nbt_wifi logs the line and the reason and ends (native_service tries again every 10 s). Off: no phone
-ticked in Settings > Connections > Wireless (`bt/<address>.on` in the package's folder); native_service looks at it every
-second or two and stops nbt_wifi and nbt_iapgate, and a running wireless session ends. Or `NBT_WIFI=0` in nbt_wifi's
-environment.
+ticked in Settings > Connections > Wireless (`bt/<address>.on` in the package's folder; empty, or with the word `android` in
+it for a phone that has asked for Android Auto); native_service looks at it every second or two and stops nbt_wifi and
+nbt_iapgate, and a running wireless session ends. Or `NBT_WIFI=0` in nbt_wifi's environment.
 
 While a phone is ticked for wireless, the iPhone's iAP channel over Bluetooth belongs to nbt_carplay and BMW's iPod driver
 does not get it (nbt_iapgate), also when no iPhone comes. That is meant: wireless off gives it back.
@@ -320,7 +323,8 @@ Nothing on the way waits for anything slower (every stick). A stick keeps what i
 fit is lost although the iPhone sent it well.
 - `wifi_usb.c` gives the next read to the USB stack as soon as one is over, before anybody looks at what came.
 - What goes to nbt_carplay waits in a ring of 512 KB for a thread of its own: its socket holds some 8 KB, and with
-  nbt_carplay busy the thread that reads the stick stood still with it.
+  nbt_carplay busy the thread that reads the stick stood still with it. That thread is woken once for all frames of a USB
+  transfer and sends them together, as each send is work for BMW's network stack; every other record goes at once.
 - The threads run before the head unit's pages and the picture's decoding (10 and 11): the USB library's 21, reading the
   stick 20, to and from nbt_carplay 19.
 
@@ -346,7 +350,8 @@ In `/fs/ram3/nbt-aa-native/`. With persistent logging on (System > Developer Opt
   (`passed on` / `refused`, the process and pid).
 - `btlink.log` (nbt_btlink): `AA_BT_REGISTERED service=AAW: yes; the iPhone's iAP: not yet (passive)`, then
   `IAP_BT_REGISTERED active: ours` once wireless starts (the two services with the car's Bluetooth), `IAP_BT_DEVICES` (how many phones are connected and ticked), `IAP_BT_CONNECTED` / `IAP_BT_NOT_CONNECTED`
-  (with the stack's error), `AA_BT_SERVICE_REQUEST` / `AA_BT_CONNECTED` (an Android phone). No names, no addresses.
+  (with the stack's error), `AA_BT_SERVICE_REQUEST` / `AA_BT_CONNECTED` (an Android phone), `AA_BT_ANDROID_PHONE remembered`
+  (once per phone: not asked for the iPhone's iAP any more). No names, no addresses.
 - `carplay-N.log` (nbt_carplay): `wifi-link:` (the socket, the access point, the iPhone on our Wi-Fi, its DHCP
   address), `mdns:` / `invite:`, `bt:` (`/dev/IAP1`), `iap2-bt:`, `airplay:` as in board mode.
 - `native.log`: `[native] local wireless: ...` (programs started / stopped and why, sessions ended by a mode change).
@@ -380,11 +385,13 @@ On a PC (WSL / Linux, gcc; the build lines are in the files' headers):
   RSN refused.
 - `src/wifi/test_wifi_usb_host.c` (12 checks): `wifi_usb.c` against a pretend USB stack: 20000 transfers, each once and in
   order, the next read always with the stack before one is looked at; errors, refusals, the end with a read under way.
-- `src/wifi/test_wifi_hwcrypto_host.c` (82 checks): the RTL8821AU's CCMP with the whole nbt_wifi and its driver on a pretend
+- `src/wifi/test_wifi_hwcrypto_host.c` (90 checks): the RTL8821AU's CCMP with the whole nbt_wifi and its driver on a pretend
   stick (registers, key memory, transmit queue, descriptors) and a phone that checks each frame: the key's words and their
   order, the descriptors' bits, the key taken out only after the last frame for it, the way back, failing and slow register
   writes, 40 sessions in any order with nothing in the clear. Built a second time with the sources from before, it shows that
   with `wifi-no-hwcrypto` every control transfer, frame and log line is the same.
+- `src/wifi/test_wifi_batch_host.c` (34 checks): the whole nbt_wifi with its threads between a pretend stick and a pretend
+  nbt_carplay: one wake-up for the frames of a USB transfer, nothing else held back, every frame in order or counted as dropped.
 - `src/android_auto/test_usb_sticks_host.c`: native_service knows every stick of `WUSB_IDS` (the access point never
   starts for one it does not know).
 - `src/wifi/rtw88/test_kcompat_host.c`: `kcompat.h` against the kernel's definitions where rtw88 depends on their

@@ -13,6 +13,7 @@
 #include <time.h>
 #include <string>
 #include "../idrive/devices.hpp"
+#include "../idrive/status_page.hpp"
 #include "web.hpp"
 
 namespace menu {
@@ -91,6 +92,13 @@ inline Str json(char running) {
     texts += item(texts, kAboutButtonModel, web::Json::quote("Reboot and use slot " + name));
     texts += item(texts, kSlotAskModel, web::Json::quote("Reboot head unit and use slot " + name + "?"));
     if (loggingLines(line)) for (int i = 0; i < 4; ++i) texts += item(texts, kLogModel[i], web::Json::quote(line[i]));
+    char status[statuspage::kLines][statuspage::kWidth], perf[statuspage::kLines][statuspage::kWidth];   // Status and Performance: an empty line is hidden
+    statuspage::statusLines(running, status);
+    statuspage::perfLines(perf);
+    for (int i = 0; i < statuspage::kLines; ++i) {
+        if (status[i][0]) texts += item(texts, statuspage::kModel + i, web::Json::quote(status[i]));
+        if (perf[i][0]) texts += item(texts, statuspage::kPerfModel + i, web::Json::quote(perf[i]));
+    }
     return "{\"values\":{" + values + "},\"gauges\":{" + gauges + "},\"buttons\":{" + buttons + "},\"greyed\":[" + grey + "],\"texts\":{" + texts + "},\"lists\":{" + lists + "}}";
 }
 
@@ -106,12 +114,13 @@ inline bool androidSession() {
     return strstr(b, "state=running") && strstr(b, "kind=android");
 }
 
-enum Did { kUnknown, kDone, kWebServer, kReboot, kUninstall };   // kWebServer: its flag changed, what runs is to be made to fit it
+enum Did { kUnknown, kDone, kWebServer, kReboot, kUninstall, kMeasure };   // kWebServer: its flag changed, what runs is to be made to fit it; kMeasure: nbt_perf is to be started
 // live: a gauge while it is moved
 inline Did act(unsigned action, int value, bool live, char running) {
     using namespace settings;
     for (int i = 0; i < kBoxCount; ++i) if (kBoxes[i].action == action) {
         boxSet(i, value != 0);
+        if (kBoxes[i].flag == kFlagMeasure && value) return kMeasure;   // unticked: it ends by itself
         return kBoxes[i].flag == kFlagWebServer || kBoxes[i].flag == kFlagSshServer ? kWebServer : kDone;
     }
     // the lists: value = the row

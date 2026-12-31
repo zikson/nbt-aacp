@@ -12,9 +12,11 @@
 // subnormal, and a mix that takes 5 ms does not slow the writer down (a model input freeing a buffer every 21.3 ms).
 // The short ways of 2026-12-29 (music copied instead of mixed, silence when nothing plays, packets queued at once, many frames converted in one call) leave the same
 // samples and state.
+#define NBT_STATUS_DIR "/tmp/nbt-aa-audio-status"   // nbt_status.h
 #include "aa_media_out.cpp"
 #include "../carplay/hq_resample.h"   // (aa_media_out.cpp has it since 2026-12-13; here for the ideal output)
 
+#include <string>
 #include <vector>
 
 using namespace nbt::mediaout;
@@ -221,6 +223,46 @@ static bool sameLimiter(const GainLimiter& a, const GainLimiter& b) {
     return a.ll1 == b.ll1 && a.ll2 == b.ll2 && a.lh1 == b.lh1 && a.lh2 == b.lh2 && a.rl1 == b.rl1 && a.rl2 == b.rl2 &&
            a.rh1 == b.rh1 && a.rh2 == b.rh2 && a.envL == b.envL && a.envH == b.envH && a.gainSmooth == b.gainSmooth &&
            a.warm == b.warm;
+}
+
+// the model input for the writer's gaps: opened and closed like the real one
+static int devOpen(void** h, const A2ICfg*) { static int it; *h = &it; g_devGot = 0; g_devT0 = usNow(); return 0; }
+static int devClose(void** h) { *h = 0; return 0; }
+static unsigned g_stallUs;   // the next package's fill takes this much longer
+static void stallFill(int16_t* o, size_t frames) {
+    g_fillUs = g_stallUs;
+    g_stallUs = 0;
+    slowFill(o, frames);
+}
+static void pumpMore(Out& o, unsigned n) {
+    const unsigned long long to = o.writes + n;
+    const long long end = usNow() + 3000000;
+    while (o.writes < to && usNow() < end) pump(o, stallFill);
+}
+// the gap in the numbers for nbt_perf, -1 without one
+static long long numGap() {
+    char b[200] = "";
+    if (FILE* f = fopen(NBT_STATUS_DIR "/sound.num", "r")) { if (!fgets(b, sizeof(b), f)) b[0] = 0; fclose(f); }
+    const char* const at = strstr(b, " gap=");
+    return strstr(b, " dry=") && strstr(b, " cut=") && at ? atoll(at + 5) : -1;
+}
+
+// what logStats prints
+static std::string statsText() {
+    fflush(stdout);
+    FILE* f = tmpfile();
+    if (!f) return "";
+    const int was = dup(1);
+    dup2(fileno(f), 1);
+    logStats();
+    fflush(stdout);
+    dup2(was, 1);
+    close(was);
+    std::string s;
+    rewind(f);
+    for (int c; (c = fgetc(f)) != EOF;) s += (char)c;
+    fclose(f);
+    return s;
 }
 
 static void nextOf(void* at, int* l, int* r) {
@@ -573,6 +615,126 @@ int main() {
         mixMain(o, 1024);
         check(silent && starts && g_mFade == 1.0 && !memcmp(o + 2 * 200, &in[2 * 200], 824 * 4),
               "music that has just begun: silence until its reserve is there, then all of it");
+    }
+
+    // 15. the longest time between two packages handed over (2026-12-29): only our own queue running dry was counted
+    {
+        fresh();
+        a_open = devOpen; a_close = devClose; a_notify = devNotify; a_getbuf = devGetbuf; a_write = devWrite;
+        Out& o = g_main;
+        o.h = 0; o.writes = 0;
+        snprintf(o.endpoint, sizeof(o.endpoint), "test");
+        memset(&o.gap, 0, sizeof(o.gap));
+        g_stallUs = 0;
+
+        bool ok = openOut(o);
+        pumpMore(o, 1);
+        g_stallUs = 150000;                       // the second of the two that fill the input
+        pumpMore(o, 1);
+        check(ok && !o.gap.seen, "the packages that fill the input after an opening: no gap measured");
+
+        openOut(o);
+        pumpMore(o, 20);
+        snprintf(what, sizeof(what), "a steady writer: longest gap %lld ms (a package is 21 ms), reserve %u ms, %u over",
+                 o.gap.longest, o.gap.reserve, o.gap.over);
+        check(o.gap.seen == 18 && o.gap.longest >= 18 && o.gap.longest < 45 && o.gap.reserve == 64 && !o.gap.over, what);
+
+        g_stallUs = 25000;
+        pumpMore(o, 1);
+        snprintf(what, sizeof(what), "a fill 25 ms slow: gap %lld ms found, below the reserve, %u over", o.gap.longest,
+                 o.gap.over);
+        check(o.gap.longest >= 35 && o.gap.longest <= 64 && !o.gap.over, what);
+
+        const long long before = nowMs();
+        g_stallUs = 150000;
+        pumpMore(o, 1);
+        const long long after = nowMs();
+        pumpMore(o, 5);
+        snprintf(what, sizeof(what), "a fill 150 ms slow: gap %lld ms, ending at %lld (%lld .. %lld), %u over",
+                 o.gap.longest, o.gap.at, before, after, o.gap.over);
+        check(o.gap.longest >= 150 && o.gap.longest < 220 && o.gap.at >= before + 150 && o.gap.at <= after &&
+              o.gap.over == 1, what);
+
+        char want[200];
+        snprintf(want, sizeof(want), "AA_MEDIA_OUT main: longest gap %lld ms between two packages, at uptime %lld ms "
+                 "(reserve 64 ms), 1 over it\n", o.gap.longest, o.gap.at);
+        std::string text = statsText();
+        check(text.find(want) != std::string::npos, "logStats: the gap's line");
+        text = statsText();
+        check(!o.gap.seen && !o.gap.over && !o.gap.longest && text.find("longest gap") == std::string::npos,
+              "logStats again with nothing written: the values started again, no line");
+
+        closeOut(o);
+        usleep(200000);
+        openOut(o);
+        pumpMore(o, 6);
+        snprintf(what, sizeof(what), "closed for 200 ms and opened again: not counted (longest %lld ms, %u over)",
+                 o.gap.longest, o.gap.over);
+        check(o.gap.seen == 4 && o.gap.longest < 64 && !o.gap.over, what);
+        closeOut(o);
+
+        // the prompt output writes silence until b8 is built: those gaps are no holes
+        Out& p = g_prompt;
+        p.h = 0; p.writes = 0;
+        snprintf(p.endpoint, sizeof(p.endpoint), "test");
+        memset(&p.gap, 0, sizeof(p.gap));
+        openOut(p);
+        pumpMore(p, 4);
+        g_stallUs = 150000;
+        pumpMore(p, 1);
+        const bool quiet = !p.gap.seen;
+        g_ready = true;
+        pumpMore(p, 4);
+        check(quiet && p.gap.seen == 3 && !p.gap.over, "prompt output: nothing measured before b8 is built, then from the "
+              "second package on");
+        g_stallUs = 150000;
+        pumpMore(p, 1);
+        text = statsText();
+        check(text.find("AA_MEDIA_OUT prompt: longest gap ") != std::string::npos &&
+              text.find(" 1 over it\n") != std::string::npos, "logStats: the prompt output's own line");
+        closeOut(p);
+        g_ready = false;
+
+        o.pkgBytes = 4096; o.pkgs = 11; o.frameBytes = 16; o.rate = kMultiRate;
+        check(reserveMs(o) == 58, "f3's input, 11 packages of 256 frames: reserve 58 ms (10 of them, the exact time)");
+    }
+
+    // 16. the same gap for nbt_perf ("Measure performance"), since the last number: neither reader takes the other's
+    {
+        fresh();
+        a_open = devOpen; a_close = devClose; a_notify = devNotify; a_getbuf = devGetbuf; a_write = devWrite;
+        Out& o = g_main;
+        o.h = 0; o.writes = 0;
+        snprintf(o.endpoint, sizeof(o.endpoint), "test");
+        memset(&o.gap, 0, sizeof(o.gap));
+        g_stallUs = 0;
+        openOut(o);
+        saveNumbers();
+        check(access(NBT_STATUS_DIR "/sound.num", F_OK) != 0, "nothing measures: no numbers");
+        nbt_status_put("measuring", "1\n");
+        pumpMore(o, 4);
+        g_stallUs = 100000;
+        pumpMore(o, 1);
+        pumpMore(o, 2);
+        const long long longest = o.gap.longest;
+        statsText();                              // the log's line comes first and starts its own again
+        saveNumbers();
+        snprintf(what, sizeof(what), "the numbers for nbt_perf: gap %lld ms, the log's %lld", numGap(), longest);
+        check(longest >= 100 && numGap() == longest && !o.gap.seen, what);
+        pumpMore(o, 3);
+        saveNumbers();
+        const long long next = numGap();
+        snprintf(what, sizeof(what), "... then the longest since that, %lld ms, and the log keeps its own", next);
+        check(next > 0 && next < 64 && o.gap.seen == 3 && o.gap.longest == next, what);
+        saveNumbers();
+        char want[100];
+        snprintf(want, sizeof(want), "AA_MEDIA_OUT main: longest gap %lld ms between two packages", next);
+        check(numGap() == -1 && statsText().find(want) != std::string::npos, "... nothing written since: left out there, the log's "
+              "line as ever");
+        closeOut(o);
+        nbt_status_remove("measuring");
+        nbt_status_remove("sound.num");
+        rmdir(NBT_STATUS_DIR);
     }
 
     printf("%d checks, %d failed\n", g_checks, g_failed);

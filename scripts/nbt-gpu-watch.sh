@@ -8,10 +8,11 @@
 # per boot (touch $P/gpu-watch.off = not started). One sloginfo -w (stays running, gets each new line of the system
 # log as it comes, severity 2 and lower only: the NVRM lines are 2) is read line by line; nothing is written to
 # storage until one of those lines comes after the ones already there at the start. Then, and every 20 s until the
-# restart (a
-# few MB once per hang): $P/freeze-<date-time>/<time>/ with every thread's
+# restart (a few MB per hang): $P/freeze-<date-time>/<time>/ with every thread's
 # state (pidin: who waits for whom), the processes' command lines, the whole system log, the newest nbt_decoder /
-# CarPlay logs, native.log, the plugin log, the service state and whether our page was on screen
+# CarPlay logs, native.log, the plugin log, the service state and whether our page was on screen.
+# For 5 min at most, and twice per start: a head unit that gets over the hang would have it written to its storage for
+# the rest of the drive. The newest two folders are kept
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 R=/fs/ram3/nbt-aa-native
 mkdir /fs/ram3/nbt-gpu-watch.lock 2>/dev/null || exit 0
@@ -51,11 +52,24 @@ watch() {
   return 1
 }
 
-base=`hits`
-sloginfo -w -s 2 2>/dev/null | watch || exit 0
+# all but the newest folder, before a new one: the clock may be wrong early in a start, so the new one is not compared
+prune() {
+  n=0
+  for f in `ls -dt $P/freeze-[0-9]* 2>/dev/null`; do
+    n=$((n+1))
+    if test $n -gt 1 -a -d "$f"; then rm -rf "$f"; fi
+  done
+}
 
-D=$P/freeze-`date +%m%d-%H%M%S`
-while :; do
-  snap $D/`date +%H%M%S`
-  sleep 20
+for round in 1 2; do
+  base=`hits`
+  sloginfo -w -s 2 2>/dev/null | watch || exit 0
+  prune
+  D=$P/freeze-`date +%m%d-%H%M%S`
+  i=0
+  while test $i -lt 15; do
+    snap $D/`date +%H%M%S`
+    sleep 20
+    i=$((i+1))
+  done
 done

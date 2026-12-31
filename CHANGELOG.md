@@ -83,6 +83,13 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 - **Cluster and head-up display: a street with "ć" no longer shows "c?".** Google Maps on Android Auto sends that letter as two
   characters, a c and its accent, and the cluster drew the accent alone as `?`. They now go as the one letter they make: car (F10,
   6WB, streets with č, ć, š, ž and đ). The same in the cluster's lists (song titles, names): host.
+- **Arrival time and distance to the destination in the cluster's on-board computer, with either phone,** and the cluster's
+  arrival mark beside the fuel gauge, as with BMW's own navigation. It's off until you tick Navigation > "Arrival time and
+  distance in the cluster". The time is the cluster's own clock plus the phone's time to go, so it can differ from the phone's
+  by a minute (zikson, discussion 142): Android Auto: car (F10 with a retrofitted 6WB). CarPlay, with Apple Maps, Google Maps
+  and other apps that use the iPhone's own route guidance (its two values as read by fskop123-lab's test/6wa-hud-eta-song):
+  host. Not with Waze on an iPhone, which gives the car neither. Not tried: imperial units, a cluster set to the 12-hour clock,
+  a 6WA.
 - **One name for each cluster, everywhere: basic, 6WA-extended, 6WA-full and 6WB.** The README shows a photo of each, so you can
   see which one you have.
 
@@ -239,8 +246,17 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 - **Android Auto with the car's GPS: the map points the right way.** The heading was up to 105 degrees off. It is read as
   CarPlay reads it now and checked against the way driven; the `AA_GPS` log line says how the car counts, never a heading
   (zikson, #291): car (F10, NBT_O16255A, by eye, before the last clean-up of the code), reversing not driven.
+- **Android Auto with the car's GPS: a standing car keeps its place on the phone's map.** The car's GPS gives nothing new
+  while it stands, so after 30 s the phone got no car position any more, and until then it was sent at the speed of the last
+  position. The position now stays, with speed 0, for as long as the car's own speed says it stands: host; an earlier form
+  in a car (F10, original NBT, 6WB: the position stayed while standing).
 - **Night mode stays dark when the ignition goes off.** The phone's picture turned white, as the car switches its lights off
   then. Lights off while driving counts after 2 s (found by KrIsKa7a, JayJay3071/nbt-android-auto #262): host.
+- **Suggested Appearance > Automatic follows the car's own day / night signal,** the one the instrument cluster follows, so the
+  phone stays light by day with the headlights on. Until the car has sent it, and in a car that never does, the headlights
+  decide as before. This is the default, so in a car that sends it, it changes for everyone who has not picked Always Light or
+  Always Dark: car (F10 with a retrofitted 6WB: light with the cluster white, dark with it orange, on an earlier version of
+  the code); this version, and asking the car for the signal after a start: host.
 - **Android Auto's encryption takes about 30 % less of the processor** (1353 to 967 cycles for 16 bytes in 32-bit code on a PC): a bigger table
   of Mbed TLS that was switched off (measured after OrpheeGT's numbers, #408): host.
 - **Android Auto asks the phone for ChaCha20 encryption.** Left to choose, phones take AES, which this processor has no instructions
@@ -272,6 +288,8 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
   With CarPlay it is a bar that fills up like the iPhone's own, with the percentage in it, easy to see on a light and on a dark
   map (ghreyy59, after mecombat's photos and ideas, discussion 386): host. The big imitation of BMW's bar is gone, and so is Sound >
   "Show volume changes": there is nothing left to choose, so a car that had it on "Disabled" gets the bar too.
+- **Android Auto's volume bar has a soft shadow around it,** a little more below, so it stands out from a light map, drawn in what
+  the car's screen can show (zikson): host; the first form's faint shadow was not drawn by the car at all (F10).
 
 ### Australian and Hong Kong cars
 
@@ -329,12 +347,20 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
   the radio) it hardly works at all (zikson, #493). The compiler does more for that code too (BainHAMMER, #490). Together the sound took
   3.9 % of a CPU thread instead of 7.5 % (#408): car (F34 and F10, wireless Android Auto; the F10 with the Legacy playback
   method too; CarPlay, which shares the conversion: F10). Not driven yet on the cable.
+- **Android Auto's sound log shows late packages.** Every 30 s one line gives the longest time between two packages handed to the
+  amplifier and how often it was longer than the sound in reserve: a stutter that `dry=` doesn't count (#408): host.
 - **Less work for every byte that comes over USB,** from the iPhone, an Android phone or the Wi-Fi stick. It lands in memory the CPU
   can't cache, and we read it 4 bytes at a time. Now it's 16, which took a third of the time for a picture in such memory in a car
   (#408): host.
 - **Less CPU, with or without a phone.** The controller program read the whole of `/fs/ram3` 50 times a second for its flag
   files, now only when something in it has changed. In the emulator the car's RAM disk driver needs 60 % less for it and the
   program 50 % less. The file for call requests is opened 10 times a second now, not 50, while there is no call: host.
+- **Developer Options > Status shows what runs right now:** the phone and for how long, how Android Auto is encrypted, the Wi-Fi, how
+  the picture is decoded, how the sound is played, the version, and how long the first picture took after the start. No names and
+  no addresses, so you can post a photo of it. The web page has it too: host.
+- **"Measure performance" (Developer Options > Status > Performance, off by default)** shows how much of the CPU our programs, BMW's
+  map and iDrive take while the phone's picture is on the screen, next to the pictures per second, the sound and the Wi-Fi. "Save
+  diagnostic logs" takes the numbers along (#408): host.
 - **Uninstall leaves HU Tool's `srm.cfg` alone,** the file that opens SSH on port 31. It only deletes our own now (found by
   buzzer, discussion 294): host.
 - **Android Auto's log is about two thirds smaller:** pings, navigation and voice frames are logged now and then, not every

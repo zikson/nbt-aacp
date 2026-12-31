@@ -32,7 +32,11 @@ CONFIGURATION_PLACES = ([Path("C:/Program Files (x86)/QNX Software Systems"),
                          Path("C:/Program Files/QNX Software Systems")] if os.name == "nt" else [])
 LOCAL_CONFIGURATION = ROOT / "local" / "qnxconfig"
 CC = ["-V4.4.2,gcc_ntox86"]
-CXX = ["-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O1", "-Wall", "-D_QNX_SOURCE", "-Wc,-std=gnu++0x"]
+# -O2 as the C parts; without its strict aliasing, which none of this C++ was written for (no file warns with it)
+CXX = ["-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O2", "-Wc,-fno-strict-aliasing", "-Wall", "-D_QNX_SOURCE",
+       "-Wc,-std=gnu++0x"]
+# aa_media_out.cpp alone has its own flags (#490) on top of the ones it was measured with
+CXX_SOUND = ["-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O1", "-Wall", "-D_QNX_SOURCE", "-Wc,-std=gnu++0x"]
 
 
 def host_dir(sdp=None):
@@ -562,8 +566,8 @@ def compile_all(b, work, out, hmi_libs):
         aa_wifi_defs = ["-DNBT_AA_WIFI"]
     b.must(b.cc("-O2", "-Wall", "-Wextra", "-DNBT_AA_TLS_HANDSHAKE", "-DNBT_AA_CAPTURE", *aa_wifi_defs, "-c",
                 "oneplus_aoa.c", "-o", (w / "oneplus_aoa.o").as_posix()), a)
-    b.must(b.cxx("-O2", "-Wc,-msse2", "-Wc,-mfpmath=sse", "-Wc,-mstackrealign", "-Wc,-fomit-frame-pointer",
-                 *aainc, "-c", "aa_media_out.cpp", "-o", (w / "aa_media_out.o").as_posix()), a)
+    b.must([b.qcc, *CXX_SOUND, "-O2", "-Wc,-msse2", "-Wc,-mfpmath=sse", "-Wc,-mstackrealign", "-Wc,-fomit-frame-pointer",
+            *aainc, "-c", "aa_media_out.cpp", "-o", (w / "aa_media_out.o").as_posix()], a)
     b.must(b.cxx(*aainc, "aa_video_capture.cpp", (w / "aa_media_out.o").as_posix(), "aa_mic.cpp", "tls_usb_probe.cpp",
                  (w / "oneplus_aoa.o").as_posix(), (w / "core/aa_cryptor.o").as_posix(),
                  (w / "libnbt_aa_core.a").as_posix(), *aa_wifi_objs, *tlslibs, "-lsocket", "-lm", "-lusbdi",
@@ -592,6 +596,9 @@ def compile_all(b, work, out, hmi_libs):
 
     b.section("nbt_remote (iDrive in the browser, docs/REMOTE.md; its web files: build_remote.py)")
     b.must(remote_command(b.qcc, o("nbt_remote"), ".", tlsinc, tlslibs), w / "src/remote")
+
+    b.section("nbt_perf (Measure performance: the CPU use while the phone's picture is on the screen, docs/WORKFLOW.md)")
+    b.must(b.cc("-O2", "-Wall", "-Wextra", "-Wc,-std=gnu99", "nbt_perf.c", "-o", o("nbt_perf")), a / "perf")
 
     b.section("nbt_hmi_peek (test: reads values of the running HMI, docs/PARKING-RETURN.md)")
     b.must(b.cc("-O2", "-Wall", "-Wextra", (w / "src/idrive/nbt_hmi_peek.c").as_posix(), "-o", o("nbt_hmi_peek")), w)

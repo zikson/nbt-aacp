@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 #ifdef NBT_AA_CAPTURE
 #include "aa_video_capture.h"
+#include "nbt_status.h"
 #include "../remote/nv_read.h"
 #ifdef NBT_AA_WIFI
 #include "aa_wifi.h"
@@ -287,10 +288,14 @@ static int version_probe(struct usbd_device* device, const usbd_device_instance_
     if (usbd_open_pipe(device, bout, &output) != EOK) { output = NULL; goto done; }
 #ifdef NBT_AA_CAPTURE
     if(inspect_tls==4) {
+        struct nbt_status phone={"phone",""};   /* Developer Options > Status */
         struct capture_usb c;memset(&c,0,sizeof(c));c.pipe[0]=output;c.pipe[1]=input;
         for(i=0;i<2;++i) {c.urb[i]=usbd_alloc_urb(NULL);c.dma[i]=(unsigned char*)usbd_alloc(65536);}
-        if(c.urb[0] && c.urb[1] && c.dma[0] && c.dma[1])
+        if(c.urb[0] && c.urb[1] && c.dma[0] && c.dma[1]) {
+            nbt_status_set(&phone,"Android Auto, cable");
             result=nbt_video_capture_run(capture_transfer,&c,getenv("NBT_AA_CAPTURE_PREFIX"));
+            nbt_status_clear(&phone);
+        }
         for(i=0;i<2;++i) {if(c.urb[i])usbd_free_urb(c.urb[i]);if(c.dma[i])usbd_free(c.dma[i]);}
         goto done;
     }

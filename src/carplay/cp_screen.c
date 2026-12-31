@@ -38,6 +38,7 @@
 #include "cp_annexb.h"
 #include "cp_crypto.h"
 #include "../android_auto/decoder/nbt_sn_readback.h"
+#include "../android_auto/nbt_status.h"
 
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_thread;
@@ -206,6 +207,7 @@ static void* screen_thread(void* arg)
     struct net_addr peer;
     int c = -1;
     static const unsigned char aud[6] = {0, 0, 0, 1, 0x09, 0xf0};
+    static struct nbt_status phone = {"phone", ""};   /* Developer Options > Status; removed at the end (nbt_carplay.c) */
     (void)arg;
     while (!g_closing && !g_stop) {
         c = net_accept(g_listen, &peer, 1000);
@@ -345,6 +347,9 @@ static void* screen_thread(void* arg)
                 first = ms_now();
                 say("screen: first frame (%u bytes, %s)", on, key ? "key frame" : "not a key frame");
                 cp_step(STEP_READY, "ready");
+                nbt_status_set(&phone, "CarPlay, %s", !g_opt.wireless ? "cable" : g_opt.wireless_local ? "Wi-Fi" :
+                               "Wi-Fi of the bridge board");
+                nbt_status_first_picture();
             }
         }
         if (ms_now() - last >= 10000) {
