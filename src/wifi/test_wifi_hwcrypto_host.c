@@ -60,9 +60,11 @@ static int t_printf(const char* fmt, ...)
     va_end(a);
     return n;
 }
-static int t_open(const char* path, int flags)
+#define NBT_STATUS_DIR "/tmp/nbt-hwcrypto-status"   /* ../android_auto/nbt_status.h */
+static int t_open(const char* path, int flags, ...)
 {
-    (void)path;
+    if (!strncmp(path, NBT_STATUS_DIR "/", sizeof(NBT_STATUS_DIR)))
+        return open(path, flags, 0644);
     return open("/dev/zero", flags);   /* the "random" bytes: the same in every run */
 }
 static int t_access(const char* path, int mode)
@@ -77,7 +79,7 @@ static void t_usleep(unsigned us);
 #define vprintf(f, a) t_vprintf(f, a)
 #define printf(...) t_printf(__VA_ARGS__)
 #define putchar(c) t_printf("%c", c)
-#define open(p, f) t_open(p, f)
+#define open(...) t_open(__VA_ARGS__)
 #define access(p, m) t_access(p, m)
 #define usleep(us) t_usleep(us)
 #define pthread_setschedparam(t, p, s) ((void)(s))
@@ -377,7 +379,7 @@ int wusb_out(struct wusb* u, unsigned i, const void* buf, unsigned n, unsigned m
 
 /* what comes from the air: the chip's part, then the Rx transfer */
 enum { CHIP_GOOD, CHIP_LEAVES_IT, CHIP_WRONG_MIC, CHIP_LIES, CHIP_GARBLES };
-static int g_chip;
+static int g_chip_does;
 static struct {
     unsigned char b[2600];
     unsigned n;
@@ -395,13 +397,13 @@ static void from_air(const unsigned char* f, unsigned n)
     if ((f[0] & 0x0c) == 0x08 && (f[1] & 0x40)) {
         const unsigned hl = ieee80211_hdrlen(f, n);
         dw0 |= 4u << 20;                     /* CCMP, by the frame's header */
-        if (!chip_crypto(0x0008) || !cam_key(f + 10, tk) || g_chip == CHIP_LEAVES_IT)
+        if (!chip_crypto(0x0008) || !cam_key(f + 10, tk) || g_chip_does == CHIP_LEAVES_IT)
             dw0 |= 1u << 27;                 /* left to the software */
-        else if (g_chip == CHIP_WRONG_MIC || g_chip == CHIP_GARBLES) {
+        else if (g_chip_does == CHIP_WRONG_MIC || g_chip_does == CHIP_GARBLES) {
             memset(o + hl + 8, 0x5c, n - hl - 8);
-            if (g_chip == CHIP_WRONG_MIC)
+            if (g_chip_does == CHIP_WRONG_MIC)
                 dw0 |= 1u << 15;
-        } else if (g_chip == CHIP_GOOD) {
+        } else if (g_chip_does == CHIP_GOOD) {
             unsigned long long pn;
             const int r = ccmp_decrypt(tk, f, hl, n, plain, &pn);
             if (r < 0)
@@ -702,7 +704,7 @@ static void start(int by_stick)   /* 0: with wifi-no-hwcrypto */
     memset(g_fw, 0x90, sizeof(g_fw));
     efuse_make();
     t_off_file = !by_stick;
-    g_chip = CHIP_GOOD;
+    g_chip_does = CHIP_GOOD;
     g_hold = 0;
     g_waiting = g_nrx = g_rx_at = 0;
     g_nw = 0;
@@ -1004,6 +1006,66 @@ static void test_file_changes(void)
     unsetenv("NBT_WIFI_NO_HWCRYPTO");
 }
 
+/* the line on Developer Options > Status; its reason stays for the later connections, as g_hw_gave_up does */
+static int shows(const char* want)
+{
+    char line[200], text[NBT_STATUS_TEXT];
+    long pid;
+    long long since;
+    const int fd = open(NBT_STATUS_DIR "/wifi", O_RDONLY);
+    const ssize_t n = fd < 0 ? 0 : read(fd, line, sizeof(line) - 1);
+    if (fd < 0)
+        return !want;
+    close(fd);
+    line[n > 0 ? n : 0] = 0;
+    return want && nbt_status_parse(line, &pid, &since, text) && !strcmp(text, want);
+}
+
+static void test_status_line(void)
+{
+    struct phone* p = &g_p[0];
+    int i, ok;
+    start(0);
+    ok = shows("RTL8821AU, no phone connected");
+    ph_join(p);
+    check("the page Status, with wifi-no-hwcrypto: by the processor, and why",
+          ok && talk(p, 1) && shows("RTL8821AU, CPU encrypts, switched off"));
+    stop();
+    check("... no line without an access point", shows(0));
+    start(1);
+    ph_join(p);
+    go(2000);
+    check("... before the chip has decrypted anything: by the processor",
+          g_ap.sta.hw_ccmp == 1 && shows("RTL8821AU, CPU encrypts"));
+    ok = talk(p, 1);
+    go(1100);
+    check("... then it encrypts by itself", ok && shows("RTL8821AU, encrypts by itself"));
+    ph_leave(p);
+    go(40);
+    ok = shows("RTL8821AU, no phone connected");
+    ph_join(p);
+    talk(p, 3);
+    go(1100);
+    ok &= shows("RTL8821AU, encrypts by itself");
+    g_chip_does = CHIP_LEAVES_IT;
+    talk(p, 5);
+    go(1100);
+    check("... not while it leaves the frames to us", ok && g_ap.sta.hw_ccmp == 1 && shows("RTL8821AU, CPU encrypts"));
+    for (i = 0; i < 50; ++i)
+        talk(p, (unsigned char)(2 * i));
+    check("... the chip gave up: said at once", !g_ap.sta.hw_ccmp && shows("RTL8821AU, CPU encrypts, chip gave up"));
+    go(1100);
+    ok = shows("RTL8821AU, CPU encrypts, chip gave up");
+    ph_leave(p);
+    go(40);
+    ph_join(&g_p[1]);
+    check("... and of the next phone too", ok && talk(&g_p[1], 1) && shows("RTL8821AU, CPU encrypts, chip gave up"));
+    stop();
+    check("... no line at the end", shows(0));
+    rmdir(NBT_STATUS_DIR);
+    g_hw_gave_up = 0;
+}
+
 /* the chip's decryption never works: 8 s, then software for good, the connection stays */
 static void test_no_proof(int how, const char* name, int lost)
 {
@@ -1012,7 +1074,7 @@ static void test_no_proof(int how, const char* name, int lost)
     int ok = 1;
     struct phone* p = &g_p[0];
     start(1);
-    g_chip = how;
+    g_chip_does = how;
     ph_join(p);
     for (i = 0; i < 20; ++i) {
         const int got = talk(p, (unsigned char)(2 * i));
@@ -1062,13 +1124,13 @@ static void test_fails_later(int how, const char* name, int lost)
         ok &= talk(p, (unsigned char)(2 * i));
     chip = g_by_chip;
     ok &= chip == 10;
-    g_chip = how;
+    g_chip_does = how;
     for (i = 0; i < 50; ++i)
         ok &= talk(p, (unsigned char)(2 * i)) == !lost;
     ok &= g_ap.sta.hw_ccmp == 1 && g_by_chip == chip;
-    g_chip = CHIP_GOOD;
+    g_chip_does = CHIP_GOOD;
     ok &= talk(p, 1) && g_by_chip == chip + 1;
-    g_chip = how;
+    g_chip_does = how;
     for (i = 0; i < 50; ++i)
         ok &= talk(p, (unsigned char)(2 * i)) == !lost;
     snprintf(what, sizeof(what), "%s after a while: 50 frames in a row, ours in software from the first; one good one: the "
@@ -1277,7 +1339,7 @@ static void test_any_order(void)
             else if (r < 80 && p->connected)
                 stack_says(p->mac, (unsigned char)k);
             else if (r < 82)
-                g_chip = rand() % 2 ? CHIP_GOOD : rand() % 5;
+                g_chip_does = rand() % 2 ? CHIP_GOOD : rand() % 5;
             else if (r < 85)
                 g_hold = !g_hold;
             else if (r < 87)
@@ -1327,6 +1389,7 @@ int main(int argc, char** argv)
     test_session();
     test_next_key();
     test_file_changes();
+    test_status_line();
     test_no_proof(CHIP_LEAVES_IT, "the chip decrypts nothing", 0);
     test_no_proof(CHIP_LIES, "the chip says decrypted and has not", 0);
     test_no_proof(CHIP_WRONG_MIC, "the chip finds every MIC wrong", 1);
@@ -1340,6 +1403,7 @@ int main(int argc, char** argv)
     test_ends();
     test_bits();
     test_any_order();
+    rmdir(NBT_STATUS_DIR);
     printf("%d checks: %s\n", g_checks, g_failed ? "FAILED" : "all passed");
 #endif
     return g_failed;

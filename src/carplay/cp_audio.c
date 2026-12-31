@@ -33,6 +33,7 @@
 #include "cp_tel.h"
 #include "hq_resample.h"
 #include "../remote/sound_tap.h"
+#include "../android_auto/nbt_status.h"
 
 /* The mix rate (2026-12-09). The main output on input_multich_0 (f3) only takes 44.1 kHz, and the iPhone sends music
  * and prompts at 44.1 kHz when both rates are offered (car 2026-12-08, iPhone 15, iOS 27.2: audioFormat 2048 on
@@ -1063,6 +1064,7 @@ static double g_duck = 1.0;
 /* "Music volume during navigation" (nav-volume in the package, percent, none = 25; read by audio_gain_poll) */
 #define DUCK_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/nav-volume"
 static volatile int g_duck_percent = 25;
+static struct nbt_status g_status = {"sound", ""};   /* the main output, for Developer Options > Status */
 
 static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
 {
@@ -1099,6 +1101,9 @@ static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
     if (o->package_ms < 1)
         o->package_ms = 1;
     say("audio: %s output %s open (%u x 4096 bytes, %u ch %u Hz)", o->name, o->endpoint, buffers, c.channels, o->rate);
+    if (o == &g_main)
+        nbt_status_set(&g_status, "%s, %u x 4096 bytes, %u channels", o->multich ? "Automatic (f3)" : "Legacy (f6)", buffers,
+                       c.channels);
     return 0;
 }
 
@@ -1122,6 +1127,8 @@ static void out_close(struct out* o)
         o->h = 0;
         say("audio: %s output closed", o->name);
     }
+    if (o == &g_main)
+        nbt_status_clear(&g_status);
 }
 
 static void clamp(int* v)
@@ -1686,6 +1693,7 @@ static void* main_thread(void* arg)
             sleep_ms(20);
         }
         if (ms_now() >= next) {
+            unsigned long long dry, cut;
             int i;
             next = ms_now() + 30000;
             pthread_mutex_lock(&g_m);
@@ -1693,7 +1701,10 @@ static void* main_thread(void* arg)
                 if (g_q[i].in)
                     say("audio: %s: in %llu out %llu queued %u dry %llu dropped %llu frames", g_q[i].name,
                         g_q[i].in, g_q[i].out, g_q[i].count, g_q[i].dry, g_q[i].dropped);
+            dry = g_q[Q_MEDIA].dry;
+            cut = g_q[Q_MEDIA].dropped;
             pthread_mutex_unlock(&g_m);
+            nbt_status_num("sound", "dry=%llu cut=%llu", dry, cut);   /* for nbt_perf (nbt_status.h) */
         }
     }
     return 0;

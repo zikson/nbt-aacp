@@ -20,8 +20,9 @@
  * Connectivity does with the coding, done by us. The iAP UUID is registered as a service the car connects out to (DevA,
  * uuidCon; next to the one DevB of Android Auto); while nbt_carplay waits (NBT_BT_WAIT) every phone that is ticked and
  * connected to the car is asked for it: BSS_USPP_Connect instance='IAP1', which makes /dev/IAP1 (nbt_iapgate and
- * cp_bt.c as before). A phone without iAP (Android) fails the search and is asked again ever more rarely. With the
- * coding, Connectivity has the UUID registered (BSS_GAP_ERROR_DEFAULT): the channel is left to it.
+ * cp_bt.c as before). Not one that has asked for Android Auto's service once, which no iPhone does: its tick's file
+ * says so from then on (nbt_devices.h). Another phone without iAP fails the search and is asked again ever more rarely.
+ * With the coding, Connectivity has the UUID registered (BSS_GAP_ERROR_DEFAULT): the channel is left to it.
  *
  * Which program runs (native_service): nbt_carplay waits; a ticked phone that asks for Android Auto's service while it
  * waits is answered at once, and NBT_AA_PHONE says so: native_service then runs Android Auto in its place while the
@@ -411,6 +412,11 @@ static const char* gcf_error(const char* msg, char* out, size_t cap)
     return out;
 }
 
+static int address_hex(const char* address, char* hex)   /* as the tick's file has it; -1 = not understood */
+{
+    return nbt_bt_hex(address[0] == '0' && (address[1] == 'x' || address[1] == 'X') ? address + 2 : address, hex);
+}
+
 /* ---- whose phone ----
  * 1 = ticked for wireless, 0 = not ticked, -1 = WICOME's address text is not understood (it has not been looked at on
  * a car: taken with or without colons or dashes, and with "0x" in front): such a phone cannot be told apart and is
@@ -426,11 +432,27 @@ static int aa_bt_allowed(const char* address, char* shape, size_t shape_size)
         shape[i] = isxdigit((unsigned char)address[i]) ? 'h' : address[i] >= 0x21 && address[i] < 0x7f ? address[i] : '?';
     if (shape && shape_size)
         shape[i < shape_size ? i : shape_size - 1] = '\0';
-    if (address[0] == '0' && (address[1] == 'x' || address[1] == 'X'))
-        address += 2;
-    if (nbt_bt_hex(address, hex))
+    if (address_hex(address, hex))
         return -1;
     return nbt_bt_on(AA_BT_TICK_DIR, hex);
+}
+
+/* A phone that has asked for Android Auto is no iPhone: the search for the iPhone's iAP on it only fails, and has the
+ * car's Bluetooth busy meanwhile. Its tick's file keeps that, over a restart too. */
+static int android_phone(const char* address)
+{
+    char hex[13];
+    return !address_hex(address, hex) && nbt_bt_android(AA_BT_TICK_DIR, hex);
+}
+static void android_phone_set(const char* address, int on)
+{
+    char hex[13];
+    const int r = address_hex(address, hex) ? 0 : nbt_bt_android_set(AA_BT_TICK_DIR, hex, on);
+    if (r > 0)
+        puts(on ? "AA_BT_ANDROID_PHONE remembered: not asked for the iPhone's iAP any more"
+                : "AA_BT_ANDROID_PHONE forgotten: it asks for the iPhone's iAP");
+    else if (r < 0)
+        printf("AA_BT_ANDROID_PHONE_NOT_WRITTEN errno=%d\n", errno);
 }
 
 /* ---- /dev/AA1 RFCOMM worker ---- */
@@ -760,6 +782,9 @@ static int prep_step(const char* buf, int reg)
         if (!fine) {
             snprintf(why, sizeof(why), "its service was not registered anew: %s", gcf_error(buf, err, sizeof(err)));
             prep_drop(kind, why);
+        } else if (kind == 1 && android_phone(address)) {
+            prep_drop(kind, "the phone has asked for Android Auto meanwhile");
+            kind = 0;
         }
     }
     pthread_mutex_unlock(&g_m);
@@ -769,7 +794,7 @@ static int prep_step(const char* buf, int reg)
         if (g_prep.kind == kind && g_prep.step == 2 && g_prep.call == 0)
             g_prep.call = call;
         pthread_mutex_unlock(&g_m);
-    } else if (fine) {
+    } else if (fine && kind) {
         puts(kind == 1 ? "IAP_BT_ASKED" : "AA_BT_ASKED");   /* before it: the last line when scp crashes on it */
         call = kind == 1
             ? gcf_call("BSS_USPP_Connect instance='" IAP_INSTANCE "' address='%s' uuid='" IAP_UUID "'", address)
@@ -817,8 +842,10 @@ static void service_request(const char* buf)
     int allowed;
     gcf_quoted(buf, "service", svc, sizeof(svc));
     gcf_quoted(buf, "address", addr, sizeof(addr));
-    if (!strcmp(svc, IAP_SERVICE))
+    if (!strcmp(svc, IAP_SERVICE)) {
         puts("IAP_BT_SERVICE_REQUEST the iPhone asks by itself: not answered, we connect");
+        android_phone_set(addr, 0);
+    }
     if (strcmp(svc, AA_BT_SERVICE) != 0 || !addr[0])
         return;
     allowed = aa_bt_allowed(addr, shape, sizeof(shape));
@@ -828,6 +855,8 @@ static void service_request(const char* buf)
     }
     if (allowed < 0)
         printf("AA_BT_ADDRESS_NOT_UNDERSTOOD shape=%s: served without its tick\n", shape);
+    else
+        android_phone_set(addr, 1);
     pthread_mutex_lock(&g_m);
     g_aa_req_seen = 1;
     pthread_mutex_unlock(&g_m);
@@ -950,14 +979,14 @@ static void iap_answer(const char* buf)
                gcf_error(buf, err, sizeof(err)));
 }
 
-/* the car's devices: the ticked ones that are connected are asked */
+/* the car's devices: the ticked ones that are connected are asked, but no Android phone */
 static void device_list(const char* buf)
 {
     static char address[32][64], state[32][64], phones[32][64];   /* bt_thread only */
     static int said_shape, said_n = -1, said_c = -1;
     const int n = gcf_list(buf, "address_list", address, 32);
     const int k = gcf_list(buf, "connection_list", state, 32);
-    int i, count = 0, connected = 0;
+    int i, count = 0, to_ask = 0, connected = 0;
     const long long now = now_ms();
     if (n < 0 || k != n) {
         if (!said_shape++) {   /* how it looks, without a name or an address */
@@ -992,8 +1021,9 @@ static void device_list(const char* buf)
         if (!on)
             a->fails = 0;
         a->seen = on;
-        if (on)
-            snprintf(phones[count++], 64, "%s", address[i]);
+        count += on;
+        if (on && !android_phone(address[i]))
+            snprintf(phones[to_ask++], 64, "%s", address[i]);
     }
     if (count > 0) {
         if (!g_no_req_since && !g_aa_req_seen)
@@ -1009,10 +1039,11 @@ static void device_list(const char* buf)
     said_n = connected;
     said_c = count;
     if (!aa_on_its_way())
-        iap_ask(phones, count);
+        iap_ask(phones, to_ask);
 }
 
-/* no usable device list: every ticked phone, connected or not, its address as AA:BB:.. and as aabb.. in turn */
+/* no usable device list: every ticked phone that is no Android phone, connected or not, its address as AA:BB:.. and as
+ * aabb.. in turn */
 static void iap_ask_ticked(void)
 {
     static char phones[16][64];
@@ -1029,6 +1060,8 @@ static void iap_ask_ticked(void)
             continue;
         memcpy(hex, s, 12);
         hex[12] = '\0';
+        if (nbt_bt_android(AA_BT_TICK_DIR, hex))
+            continue;
         if (plain)
             snprintf(phones[count++], 64, "%s", hex);
         else {

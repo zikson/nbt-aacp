@@ -27,6 +27,7 @@
 #include "pdc_state.hpp"
 #include "call_cover.hpp"
 #include "vehicle_feed.hpp"
+#include "in_place.h"
 #include "dr_page.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
@@ -34,8 +35,10 @@
 #include "coding_row.hpp"
 #include "../carplay/nbt_keygen.h"
 #include "../wifi/vin7.h"
+#include "../android_auto/day_night.h"
 #include "settings.hpp"
 #include "devices.hpp"
+#include "status_page.hpp"
 #include "rules_patch.hpp"
 #include <fcntl.h>
 #include <errno.h>
@@ -209,9 +212,11 @@ const char* const kStepFile="/fs/ram3/nbt-aa-step";
 //       MEDIA, TEL, NAV, MENU, the controller's long press: nbt_knob; see redirectJump), BMW app should (76,
 //       bmw-app)
 //     Navigation (58): Show directions in cluster / HUD (no cluster-nav-off), Show speed limit (decoder.speedlimit),
+//       Arrival time and distance in the cluster (cluster-arrival: the Android Auto session adds the destination's metres
+//       to nav.state beside its seconds and nbt_cluster sends them with the cluster's clock to its on-board computer),
 //       the car's GPS (car-gps-on, see CdsSubscribe; after a reboot), Dead reckoning (61, see kDrState)
-//     System (42): Developer Options (77: Logging, 56; the web server, web-server: web-server.sh of the slot starts
-//       nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
+//     System (42): Developer Options (77: Logging, 56; Status, 90, and its Performance, 91, with measure-perf; the web
+//       server, web-server: web-server.sh of the slot starts nbt_remote or ends it; Hide image; software decoding and 30 FPS, after a reboot; Android Auto DPI, a gauge,
 //       kDpi; rounded corners; Favourites first), Reset (44: every setting to its default, no device used),
 //       Reboot (33 / 34), About (52: the slots, Reboot and use slot B / A, 53)
 //   A row with a value is a list of one row, drawn as two plain columns (no rule of ours); its push opens
@@ -295,6 +300,15 @@ const unsigned kUninstallState=45, kUninstallNo=4474;
 // logs.prev), the space the two folders take of the 20 MB, and the free and whole size of the storage they are on.
 // Free text, English only. Read at each focus of the page and after each tick, nothing in the background.
 const unsigned kLogState=56, kLogLine[4]={1094,1095,1096,1097};
+
+// Developer Options > Status (page 90) and its button Performance (91): grey lines of what our programs say they are doing,
+// and of nbt_perf's numbers (status_page.hpp), read every second while the page has the focus: a few small files in RAM.
+// "Measure performance" (measure-perf in the package, off by default): nbt_perf runs while that file is there. The tick
+// starts it, boot.sh at the next start; it ends by itself. One that runs already goes on, the new one ends.
+void perfStart() {
+    if(flagSet(kFlagMeasure)&&!runSlotProgram("nbt_perf","","/dev/null","/dev/null"))
+        plog("measure performance: its program could not be started",0);
+}
 
 // Navigation > Dead reckoning (page 61, user 2026-12-15): what CarPlay's location learned of the car's wheels and yaw rate,
 // or how far the learning is (dr_page.hpp), read every 500 ms while the page has the focus; "Reset dead reckoning
@@ -581,8 +595,7 @@ bool g_gpsOn=false;
 vfeed::Feed g_vehicle;
 void vehicleFile(){
     char b[800];const size_t n=vfeed::text(g_vehicle,b,sizeof(b));
-    const int fd=open("/fs/ram3/nbt-aa-vehicle.new",O_WRONLY|O_CREAT|O_TRUNC,0644);
-    if(fd>=0){write(fd,b,n);close(fd);rename("/fs/ram3/nbt-aa-vehicle.new","/fs/ram3/nbt-aa-vehicle");}
+    in_place("/fs/ram3/nbt-aa-vehicle",b,n,sizeof(b));
 }
 bool onGear(void*,const bmw::BasicString<unsigned short>& v){
     cdsLog("driving.gear","/fs/ram3/nbt-aa-gear",v);
@@ -595,7 +608,8 @@ bool onGear(void*,const bmw::BasicString<unsigned short>& v){
 // Night mode (user 2026-11-17: Waze stayed white at night): the core advertises the NIGHT_MODE sensor but nothing fed it,
 // so the phone always got day. NBT-AAD's vehicle.dayNightChangeOver answers '{"error":400}' on this NBT: HmiMain3D's CDS
 // table has no day/night property (car 2026-11-17). controls.headlights ('{"headlights":%d}') is used instead and goes
-// to /fs/ram3/nbt-aa-headlights: headlights on = night (for the phones: nightPoll).
+// to /fs/ram3/nbt-aa-headlights: headlights on = night (for the phones: nightPoll). The day / night the cluster follows is on
+// the MOST bus alone: nbt_knob hears it (day_night.h).
 // CDS vehicle.VIN: its last 7 characters for nbt_wifi's access point, named "BMW " and the last 5 of them (vin7.h); the VIN itself is neither kept
 // nor logged
 bool onVin(void*,const bmw::BasicString<unsigned short>& v){
@@ -680,21 +694,42 @@ bool onKeyPosition(void*,const bmw::BasicString<unsigned short>& v){
     if(off&&!wasOff){g_keyOffMs=now_ms();switchOffMenu();}
     wasOff=off;
     return true;}
-// The phones' day / night: the headlights', but "off" has to stand for 2 s with the ignition on. The ignition takes the
+// The phones' day / night with Suggested Appearance on Automatic (day_night.h): the car's own signal, the headlights while
+// that is not known, but "day" after "night" has to stand for 2 s with the ignition on, whichever says it. The ignition takes the
 // lights with it, 0.1 s before or after its own keyPosition, and at night the phone turned white with the driver still in
 // the car (JayJay3071/nbt-android-auto#262, car 2026-12-18); at the next start they came on up to 1.2 s after it. nbt_cluster
-// reads the lights themselves: it draws everything again when they change.
-int g_lights=-1,g_night=-1;   // the car's last value, the phones'
-long long g_lightsMs=0;
+// reads the lights and the signal themselves: it draws everything again when they change.
+int g_lights=-1,g_signal=-1;    // the headlights, the car's signal (1 night); -1 not known
+int g_dayNight=-1,g_night=-1;   // what they say together, what the phones have
+long long g_dayNightMs=0;
 void nightPoll(){
     const long long now=now_ms();
-    if(g_lights==g_night||(g_night>0&&!g_lights&&(!g_keyRunning||now-g_lightsMs<2000||now-g_lastPowerChangeMs<2000)))return;
-    if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",g_lights);fclose(f);g_night=g_lights;}
+    if(g_dayNight==g_night||nbt_day_night_waits(g_night,g_dayNight,g_keyRunning,now-g_dayNightMs,now-g_lastPowerChangeMs))return;
+    if(FILE* f=fopen("/fs/ram3/nbt-aa-night","w")){fprintf(f,"{\"headlights\":%d}\n",g_dayNight);fclose(f);g_night=g_dayNight;}
+}
+void nightValue(){   // one of the two came
+    g_dayNight=nbt_day_night_by_car(g_signal,g_lights);g_dayNightMs=now_ms();
+    nightPoll();
+}
+// the signal's file, once a second; every turn (250 ms) while a "day" waits: "night" may be back just before its 2 s
+void signalPoll(){
+    static long long next=0;
+    const long long now=now_ms();
+    if(g_dayNight==g_night&&now<next)return;
+    next=now+1000;
+    char b[8];
+    const int fd=open(NBT_DAY_NIGHT_SIGNAL,O_RDONLY);
+    if(fd<0)return;
+    const int n=(int)read(fd,b,sizeof(b)-1);
+    close(fd);
+    b[n>0?n:0]=0;
+    const int v=nbt_day_night_signal(b);
+    if(v>=0&&v!=g_signal){g_signal=v;nightValue();}
 }
 bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){
     cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);
     char text[160];cdsText(v,text,sizeof(text));
-    if(strstr(text,"\"headlights\":")){g_lights=carNumber(text);g_lightsMs=now_ms();nightPoll();}
+    if(strstr(text,"\"headlights\":")){g_lights=carNumber(text);nightValue();}
     return true;
 }
 bool onHmiDisplay(void*,const bmw::BasicString<unsigned short>& v){
@@ -952,9 +987,8 @@ bool gpsLine(const char* pos,const char* ext,const char* speed,char* out,size_t 
 template<int I> bool onGps(void*,const bmw::BasicString<unsigned short>& v){
     cdsText(v,g_gps[I],sizeof(g_gps[I]));
     char line[96];
-    const int fd=gpsLine(g_gps[0],g_gps[1],g_trip[6]/*driving.speedActual*/,line,sizeof(line))?open("/fs/ram3/nbt-aa-gps.new",O_WRONLY|O_CREAT|O_TRUNC,0644):-1;
-    if(fd>=0){write(fd,line,strlen(line));close(fd);rename("/fs/ram3/nbt-aa-gps.new","/fs/ram3/nbt-aa-gps");   // whole, as onTrip
-        vfeed::gps(g_vehicle,now_ms());vehicleFile();}
+    if(gpsLine(g_gps[0],g_gps[1],g_trip[6]/*driving.speedActual*/,line,sizeof(line))&&
+       in_place("/fs/ram3/nbt-aa-gps",line,strlen(line),sizeof(line))){vfeed::gps(g_vehicle,now_ms());vehicleFile();}
     return true;
 }
 bool (*const kGpsFns[2])(void*,const bmw::BasicString<unsigned short>&)={&onGps<0>,&onGps<1>};
@@ -1078,8 +1112,10 @@ public:
     long long behindOffMs;   // behind() ends then
     bool behindArrival;      // behind() since our page came on the screen from another one, not since a popup over it
     unsigned focusMask, visibleMask, menuMask;   // menuMask: our menu pages with the focus (2 settings, 4 system, 8 reset, 16 about, 64 logging,
+                                                 // 128 status, 256 performance,
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
     unsigned shownText, shownListenText, shownTitle; int shownBox[kBoxCount], shownListen, shownListenEnabled;
+    char shownStatus[2][statuspage::kLines][statuspage::kWidth]; long long statusMs;   // pages 90 and 91: their lines as last set, when
     char shownDr[drpage::kLines][drpage::kWidth]; int shownDrReset;   // page 61's lines as last set (-1: not yet)
     char shownStep[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
     long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
@@ -1093,6 +1129,7 @@ public:
     Entry():app(0),stopping(false),polling(false),running(false),linesOff(0),arriving(0),behindOffMs(0),behindArrival(false),focusMask(0),visibleMask(0),menuMask(0),
             shownText(0),shownListenText(0),shownTitle(0),shownListen(-1),shownListenEnabled(-1),shownStepping(-1),window(0),holds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
+        memset(shownStatus,0,sizeof(shownStatus));statusMs=0;
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
         shownStep[0]=0;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
@@ -1207,6 +1244,7 @@ public:
             app->setProperty(kListenButton,kPropEnabled,en?*yes:*no);
             shownListenEnabled=en;
         }
+        if(menuMask&(128|256))statusModels((menuMask&256)!=0,force);
         if(menuMask&512)drModels(force);
         if(menuMask&kUsbPageBit)usbRows(false,force);
         if(menuMask&kForgetPageBit)usbRows(true,force);
@@ -1321,6 +1359,24 @@ public:
         const ssize_t n=fd>=0?read(fd,out,size-1):-1;
         if(fd>=0)close(fd);
         out[n>0?n:0]=0;
+    }
+    // Status and Performance: their lines, each only when it changed; into the log as the page opens
+    void statusModels(bool perf,bool force) {
+        char line[statuspage::kLines][statuspage::kWidth];
+        const long long tm=now_ms();
+        if(!force&&tm-statusMs<900)return;   // the models are looked at every 500 ms
+        statusMs=tm;
+        if(perf)statuspage::perfLines(line); else statuspage::statusLines(g_slot,line);
+        static bmw::Parcel* yes=new bmw::Parcel(true);
+        static bmw::Parcel* no=new bmw::Parcel(false);
+        for(int i=0;i<statuspage::kLines;++i){
+            char* const shown=shownStatus[perf][i];
+            if(!force&&!strcmp(line[i],shown))continue;
+            app->updateModel((perf?statuspage::kPerfModel:statuspage::kModel)+i,line[i]);
+            if(force||!line[i][0]!=!shown[0])app->setProperty((perf?statuspage::kPerfLine:statuspage::kLine)+i,kPropVisible,line[i][0]?*yes:*no);
+            strcpy(shown,line[i]);
+            if(force&&line[i][0])plog(line[i],0);
+        }
     }
     // Dead reckoning: its lines, each only when it changed (see kDrState)
     void drModels(bool force) {
@@ -1528,6 +1584,8 @@ public:
         plog(line[2],0);
         plog(line[3],0);
     }
+    static bool statusFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,128,"status focus"); }
+    static bool perfFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,256,"performance focus"); }
     static bool drFocus(void* self,const bmw::Parcel& p) { return menuFocusBit(static_cast<Entry*>(self),p,512,"dead reckoning focus"); }
     // page 62: Yes = what was learned goes, in a running session too; both back to page 61
     static bool drYes(void* self,const bmw::Parcel&) {
@@ -1560,6 +1618,7 @@ public:
         e->showModels(false);
         if(b.flag==kFlagSessionLogs&&e->app)e->loggingModels();   // the Logging page's grey lines follow the tick
         if(b.flag==kFlagWebServer||b.flag==kFlagSshServer)webServerSync();
+        if(b.flag==kFlagMeasure){perfStart();if(e->app&&(e->menuMask&256))e->statusModels(true,true);}
         return true;
     }
     // a row of a selection page's list: that option (see kChoices). The page stays: BACK is the driver's (owner
@@ -2042,6 +2101,7 @@ void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
     oeDeferredTick();   // deferred OE hold-state registration & text-id row label once integration finishes
     oeProcessLeaveBack(e);
+    signalPoll();
     nightPoll();
     bool running=false;
     readStatus(&running);
@@ -2391,7 +2451,8 @@ void sysShow(unsigned text) { if(g_sysApp){bmw::TextID tx(text);g_sysApp->update
 
 // a program of the slot through /bin/sh, its exit code into rc; stdout and stderr appended to log. The HMI's own
 // environment: its LD_LIBRARY_PATH finds libsocket.so.3 (car 2026-11-12: with PATH only, the loader failed with
-// "Could not load library libsocket.so.3")
+// "Could not load library libsocket.so.3"). No core file if it crashes, as in boot.sh (unless core-files is there): the
+// limit is the shell's, never this process's
 bool runSlotProgram(const char* name,const char* args,const char* log,const char* rc) {
     int out=open(log,O_WRONLY|O_CREAT|O_APPEND,0644);
     int nul=open("/dev/null",O_RDWR);
@@ -2404,8 +2465,9 @@ bool runSlotProgram(const char* name,const char* args,const char* log,const char
     sigfillset(&inh.sigdefault);
     sigemptyset(&inh.sigmask);
     char tool[160];slotPath(name,tool,sizeof(tool));   // the slot's own (2026-12-06)
-    char cmd[320];
-    snprintf(cmd,sizeof(cmd),"%s %s; echo $? > %s",tool,args,rc);
+    char cores[160];pkgPath("core-files",cores,sizeof(cores));
+    char cmd[340];
+    snprintf(cmd,sizeof(cmd),"%s%s %s; echo $? > %s",access(cores,F_OK)==0?"":"ulimit -c 0; ",tool,args,rc);
     char* argv[]={(char*)"/bin/sh",(char*)"-c",cmd,0};
     bool ok=spawn("/bin/sh",3,fdmap,&inh,argv,environ)>=0;
     close(nul);
@@ -4854,6 +4916,9 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kUninstallNo,onUninstallNo);
     bmw::ActionDelegate onLogging={&entry,&Entry::loggingFocus};
     app->addHandler(kLogState,kFocus,onLogging);
+    bmw::ActionDelegate onStatus={&entry,&Entry::statusFocus},onPerf={&entry,&Entry::perfFocus};
+    app->addHandler(statuspage::kState,kFocus,onStatus);
+    app->addHandler(statuspage::kPerfState,kFocus,onPerf);
     bmw::ActionDelegate onDr={&entry,&Entry::drFocus},onDrYes={&entry,&Entry::drYes},onDrNo={&entry,&Entry::drNo};
     app->addHandler(kDrState,kFocus,onDr);
     app->addHandler(kDrYes,onDrYes);

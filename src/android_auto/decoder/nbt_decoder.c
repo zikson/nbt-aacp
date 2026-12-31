@@ -38,7 +38,8 @@
  *     the car's decoded surface via NVVAVideoSurfaceGetBits (falling back to key frames if unavailable)
  * Window policy: shown while the Android Auto page is in front (no /fs/ram3/nbt-aa-hidden), the session runs
  *   (/fs/ram3/nbt-aa-state says state=running and is at most 5 s old; a stop counts after 1.5 s) and pictures keep
- *   coming (decoder.stale). Hiding waits 400 ms (short page changes do not blink); the window is set again every 2 s.
+ *   coming (decoder.stale). Hiding waits 400 ms (short page changes do not blink); the window is set again 0.25, 1 and
+ *   2 s after each change and a new stream, then every 10 s (nbt_window_repeat.h).
  *   Nothing is shown before the session's first picture.
  *
  * The car's interface, as libnmsdk.so (2014) exports it (CNvVideoBase with full C++ signatures):
@@ -84,8 +85,10 @@
 #include "nbt_panel_font.h"
 #include "nbt_boot_picture.h"
 #include "nbt_picture_stale.h"
+#include "nbt_window_repeat.h"
 #include "nbt_screen_nav.h"
 #include "nbt_sn_readback.h"
+#include "../nbt_status.h"
 
 #define RT_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT"
 #define HIDDEN_FILE "/fs/ram3/nbt-aa-hidden"
@@ -249,7 +252,9 @@ static struct {
     int running, stale_said;
     long long last_alive;   /* the phone's last keep-alive (CP_ALIVE): its last picture stands */
     int behind;   /* shown behind iDrive's window */
-} g_win = {-1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0};
+    long long changed_at;   /* the window or its stream (nbt_window_repeat.h) */
+    int new_stream;   /* set up or reconfigured, its first picture not seen by the policy yet */
+} g_win = {-1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
 
 /* the window and the subpicture are changed by the main thread (window_policy, a new or reconfigured stream, the end
  * of a session) and by the notice thread (notice_apply): one at a time. Taken before g_box.lock, never after it.
@@ -476,6 +481,7 @@ static int car_stream_with(int w, int h, uint32_t decoder, uint32_t surfaces, co
     if (g_handed_back)
         *(void**)((uint8_t*)g_car.stream + CVIDEO_CAPTURE_AT) = 0;
     g_turn = 0;
+    g_win.new_stream = 1;
     const struct conf_video conf = {(uint32_t)w, (uint32_t)h, 1.0f, (float)STREAM_FPS, 0, decoder, 0, 0, 0, 50000000u, 0,
                                     surfaces, STREAM_ID};
     nvl = nv_lock();
@@ -1262,6 +1268,7 @@ static int g_carplay = 1;   /* the last phone known (layout_poll): until one is,
 /* the volume popup's pixels and colours (nbt_volume_aa.h), Android Auto's look or Apple's by the phone (g_carplay) */
 #define VAA_PANEL VOL_DARK
 #define VAA_GREY VOL_LIGHT
+#define VAA_LIGHT_GREY VOL_EDGE
 #define VAA_ACTIVE VOL_CREAM
 #define VAA_TRACK VOL_TRACK
 #define VAA_WHITE VOL_PALE
@@ -1651,11 +1658,12 @@ static void box_take(void)
  * on screen). */
 #define VOL_FILE "/fs/ram3/nbt-aa-volume"
 enum { VOL_POLL_MS = 50, VOL_SHOW_MS = 1800, VOL_IN_MS = 180, VOL_OUT_MS = 220, VOL_Y_START = -24, VOL_Y_END = -18 };
-static uint8_t g_vol_faded[VAA_W * VAA_H];
-static uint8_t g_vol_px[VAA_W * VAA_H];
+static uint8_t g_vol_faded[VAA_OUT_W * VAA_OUT_H];
+static uint8_t g_vol_px[VAA_OUT_W * VAA_OUT_H];
 
 /* its place now: at the top, centred in the columns beside the phone's navigation bar, VAA_W wide (narrower where they
- * leave less room); 0, and g all 0, when they leave too little (the popup then drawn nowhere, an empty rectangle) */
+ * leave less room); 0, and g all 0, when they leave too little (the popup then drawn nowhere, an empty rectangle). The
+ * shadow around Android Auto's stays in those columns too (vaa_cut) */
 static int vaa_place(struct vaa_geom* g)
 {
     const int lo = g_lay.right ? 0 : g_lay.bar, hi = g_lay.right ? g_sub.fw - g_lay.bar : g_sub.fw;
@@ -1666,6 +1674,7 @@ static int vaa_place(struct vaa_geom* g)
     const int x = g->x + (g_lay.right ? shift : -shift);
     g->x = x < first ? first : x > last ? last : x;
     g->light = g_vol_day;
+    vaa_cut(g, lo, hi);
     return 1;
 }
 
@@ -1676,10 +1685,11 @@ static int vol_target(void)
     return !g_vol.muted && vaa_place(&g) ? vaa_handle(&g, g_vol.level, g_vol.max) : 0;
 }
 
-/* the popup as it is now into g_vol_px: the pill and its icon only when they changed, then the track */
+/* the popup as it is now into g_vol_px (rows of vaa_out_w): the pill, its icon and shadow only when they changed, then
+ * the track */
 static void vol_draw(void)
 {
-    static uint8_t base[VAA_W * VAA_H];
+    static uint8_t base[VAA_OUT_W * VAA_OUT_H];
     static struct {
         struct vaa_geom g;
         int muted, type;
@@ -1691,7 +1701,7 @@ static void vol_draw(void)
     if (memcmp(&was, &is, sizeof(is)) != 0)
         vaa_base(&is.g, is.muted, is.type, base);
     was = is;
-    memcpy(g_vol_px, base, (size_t)is.g.w * is.g.h);
+    memcpy(g_vol_px, base, (size_t)vaa_out_w(&is.g) * vaa_out_h(&is.g));
     if (g_carplay && !g_vol.muted && g_vol.max > 0)
         vaa_percent(&is.g, (g_vol.level * 100 + g_vol.max / 2) / g_vol.max, g_vol_px);
     vaa_bar_at(&is.g, g_vol.disp_fill >> 4, g_vol_px);
@@ -1726,7 +1736,7 @@ static void vol_palette_send(void)
 }
 
 /* the light colours this time? The car's day or night as the session tells the phone (day_night.h: "Suggested
- * Appearance", else the headlights), read as the popup comes into the picture: only a definite day; night, no answer or
+ * Appearance", else the car's), read as the popup comes into the picture: only a definite day; night, no answer or
  * no file the dark colours. It follows what the car tells the phone, not what the phone shows (the phone's own setting
  * may keep it dark or light). */
 static int vol_day(void)
@@ -1828,6 +1838,12 @@ static void vol_put_rect(int x, int y, int w, int h, const uint8_t* src, int alp
     g_vol.drawn_h = h;
     g_vol.last_alpha = alpha15;
     g_sub.vol_in = 1;
+}
+
+/* g_vol_px into the frame, the pill's top at y: with the shadow's reach around it in Android Auto's look */
+static void vol_put(const struct vaa_geom* g, int y, int alpha15)
+{
+    vol_put_rect(g->x - vaa_left(g), y - vaa_top(g), vaa_out_w(g), vaa_out_h(g), g_vol_px, alpha15);
 }
 
 /* the stability notice over whatever was just drawn where they overlap (the volume popup stays under it); its
@@ -1948,8 +1964,9 @@ static void vol_policy(long long now)
     }
     struct vaa_geom g;
     vaa_place(&g);
-    if (dirty || !g_sub.vol_in || y != g_vol.drawn_y || g.x != g_vol.drawn_x || alpha15 != g_vol.last_alpha) {
-        vol_put_rect(g.x, y, g.w, g.h, g_vol_px, alpha15);
+    if (dirty || !g_sub.vol_in || y - vaa_top(&g) != g_vol.drawn_y || g.x - vaa_left(&g) != g_vol.drawn_x ||
+        alpha15 != g_vol.last_alpha) {
+        vol_put(&g, y, alpha15);
         if (g_notice_started)
             notice_on_top();
     }
@@ -2133,7 +2150,7 @@ static void layout_poll(void)
     if (vol_in) {   /* drawn again at its new place's width (it may be narrower there) */
         g_vol.fade = 2;
         vol_draw();
-        vol_put_rect(g.x, g.y, g.w, g.h, g_vol_px, 15);
+        vol_put(&g, g.y, 15);
     }
     if (fps_in)
         sub_put(fps_x(), fps_y(), FPS_W, FPS_H, g_fps_px);
@@ -3028,6 +3045,7 @@ static int g_boot_prime;      /* frames left to prime the KD stream before WAL t
 static int g_boot_priming;    /* priming already requested for this stream */
 static volatile int g_stream_primed;   /* WalServer has received at least one frame and created the type=2 window */
 static long long g_notice_refresh_at;   /* next WAL place/viewport/order/visible refresh while alone over iDrive */
+static long long g_notice_shown_at;
 
 static int camera_coming(long long now);
 
@@ -3186,8 +3204,9 @@ static void notice_apply(long long now)
             say("notice: window %s at %d,%d, %dx%d (alone over iDrive)", was_on ? "moved" : "shown", g_notice.x,
                 g_notice.y, g_notice.w, g_notice.h);
         g_notice.on = 1;
-        /* refresh once 250 ms after first show, then every 2 s as window_policy_locked does */
-        g_notice_refresh_at = now + (!was_on ? 250 : 2000);
+        if (!was_on)
+            g_notice_shown_at = now;
+        g_notice_refresh_at = window_again(now, g_notice_shown_at, 1);   /* as window_policy_locked does */
         if (was_on && moved)
             notice_window(1, 1);
     }
@@ -3400,9 +3419,27 @@ static void* display_thread(void* arg)
     }
 }
 
+/* Developer Options > Status: the picture's line, again only when it is another one. 0, 0: the session is over */
+static void picture_status(int w, int h)
+{
+    static struct nbt_status line = {"picture", ""};
+    static int said_w, said_h, said_hw;
+    if (w == said_w && h == said_h && g_hw.active == said_hw)
+        return;
+    said_w = w;
+    said_h = h;
+    said_hw = g_hw.active;
+    if (w && h)
+        nbt_status_set(&line, "%dx%d, up to %d/s, %s decoder", w, h,
+                       access("decoder.60fps", F_OK) == 0 ? 60 : 30, said_hw ? "hardware" : "software");
+    else
+        nbt_status_clear(&line);
+}
+
 static void post_picture(int w, int h)
 {
     static int started;
+    picture_status(w, h);
     pthread_mutex_lock(&g_box.lock);
     const int done = g_box.writing;
     g_box.writing = g_box.newest;
@@ -3544,13 +3581,20 @@ static void window_policy_locked(void)
     }
     if (show)
         g_win.behind = behind;
+    if (g_win.new_stream && g_turn) {   /* its first picture is with the window server, which makes the window anew */
+        g_win.new_stream = 0;
+        g_win.changed_at = now;
+        g_win.refresh_at = window_again(now, now, g_win.shown == 1);
+    }
     if (!g_car.ready || (show == g_win.shown && g_win.behind == was_behind && now < g_win.refresh_at)) {
         panel_policy();
         return;
     }
-    if (show != g_win.shown || g_win.behind != was_behind)
+    if (show != g_win.shown || g_win.behind != was_behind) {
+        g_win.changed_at = now;
         say("window: %s%s", !show ? "hidden" : g_win.behind ? "behind iDrive's" : "shown",
             show || !camera ? "" : camera == 2 ? " at once (reverse)" : " at once (parking assistant)");
+    }
     if (!g_notice_started)
         window_set(show);
     else {
@@ -3570,11 +3614,25 @@ static void window_policy_locked(void)
         pthread_cond_signal(&g_box.posted);
         pthread_mutex_unlock(&g_box.lock);
     }
-    g_win.refresh_at = now + 2000;
+    g_win.refresh_at = window_again(now, g_win.changed_at, show);
     panel_policy();
 }
 
 /* ---- decoding ---- */
+
+/* the numbers nbt_perf takes, every second time the statistics are logged (10 s): the pictures shown so far, and the
+ * longest decoding of one (ms) in that time */
+static void picture_numbers(unsigned long shown, long long decode_max)
+{
+    static long long longest;
+    static int half;
+    if (decode_max > longest)
+        longest = decode_max;
+    if ((half = !half))
+        return;
+    nbt_status_num("picture", "shown=%lu slow=%.1f", shown, longest / 1000.0);
+    longest = 0;
+}
 
 static void stats_maybe(void)
 {
@@ -3595,11 +3653,13 @@ static void stats_maybe(void)
             presents ? g_stat.upload_us / 1000.0 / presents : 0.0, g_stat.upload_max / 1000.0);
     if (g_hw.active)
         say("hw: %lu pictures decoded by the car, %lu errors so far", g_hw.pictures, g_hw.errors);
-    const unsigned long total = g_stat.total;
+    const unsigned long total = g_stat.total, shown = g_fps_shown;
+    const long long longest = g_stat.decode_max;
     memset(&g_stat, 0, sizeof(g_stat));
     g_stat.total = total;
     g_stat.since = now;
     pthread_mutex_unlock(&g_box.lock);
+    picture_numbers(shown, longest);
 }
 
 /* ---- the car's hardware decoder (--hw) ---- */
@@ -3615,6 +3675,7 @@ static void hw_give_up(const char* why)
         }
         close(fd);
     }
+    picture_status(0, 0);
     car_close();
     _exit(3);
 }
@@ -3804,6 +3865,7 @@ static int car_reconfigure_hw(int w, int h, int pic_w, int pic_h)
     g_car.h = h;
     panel_open();
     g_hw.reconf_first = 1;
+    g_win.new_stream = 1;
     display_resume();
     ui_unlock(ui);
     say("hw: stream reconfigured to %dx%d (buffers %dx%d, src 0x%08x, dst 0x%08x, seq %u restored)", w, h, g_car.buf_w,
@@ -4375,6 +4437,7 @@ static int run(void)
         if (end < 0)
             break;
         say("input: writer closed, %lu pictures so far; window hidden until the next session", g_stat.total);
+        picture_status(0, 0);
         const int ui = ui_lock();
         g_win.shown = 0;
         g_win.last_picture = 0;
@@ -4389,6 +4452,7 @@ static int run(void)
         decoder_reset();
     }
     say("stopping: window hidden, stream closed");
+    picture_status(0, 0);
     car_close();
     usleep(200000);
     return 0;

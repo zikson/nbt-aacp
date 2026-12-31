@@ -187,6 +187,8 @@ def main():
         (src / "aa_session.cpp").write_bytes(harden_session((src / "aa_session.cpp").read_text(encoding="utf-8")).encode())
         shutil.copy(ROOT / "src/android_auto/aa_cryptor_mbedtls.cpp", src / "aa_cryptor.cpp")
         shutil.copy(ROOT / "src/android_auto/aa_cryptor.hpp", src)
+        (work / "src/android_auto").mkdir(parents=True)   # beside reference/, as the build has it
+        shutil.copy(ROOT / "src/android_auto/nbt_status.h", work / "src/android_auto")
         for patch in sorted((ROOT / "patches").glob("nbt-aad-*.patch")):
             subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=tmp, check=True)
         (work / "harness.cpp").write_text(HARNESS)

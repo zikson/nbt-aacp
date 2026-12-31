@@ -109,6 +109,7 @@ static int endedAdd(int value) {
     files[lifecycle_path] = lifecycle.encode()
     files["reference/src/aa_cryptor.hpp"] = (ROOT / "src/android_auto/aa_cryptor.hpp").read_bytes()
     files["reference/src/aa_cryptor.cpp"] = (ROOT / "src/android_auto/aa_cryptor_mbedtls.cpp").read_bytes()
+    files["src/android_auto/nbt_status.h"] = (ROOT / "src/android_auto/nbt_status.h").read_bytes()
     session_path = "reference/src/aa_session.cpp"
     files[session_path] = harden_session(files[session_path].decode().replace("\r\n", "\n")).encode()
     files["test_tls_memory.c"] = (ROOT / "src/android_auto/test_tls_memory.c").read_bytes()

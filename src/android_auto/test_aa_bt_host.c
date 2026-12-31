@@ -17,15 +17,19 @@
  * And no connect for a UUID that WICOME's port table does not have (the car's scp crashes on that one): each goes out
  * right after its service was taken out and registered anew, also when that table lost it while the name stayed, and
  * not at all when the register is refused.
+ * And a phone that has asked for Android Auto is never asked for the iPhone's iAP again (its tick's file says so), an
+ * iPhone beside it as if it were alone.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -67,6 +71,9 @@ static volatile int g_no_aaw;                  /* so many registers of AAW are r
 static volatile int g_mute;                    /* WICOME takes what is sent and answers nothing */
 static volatile int g_wicome_fd = -1, g_phone_fd = -1, g_lists, g_iap_asked, g_aa_accepted, g_aa_let_go;
 static char g_iap_call_text[256], g_aa_call_text[256];
+static volatile int g_asked_5e, g_asked_5e_plain, g_asked_5f;   /* iAP connects: "...:5E", "...5e", either form of 5f */
+static volatile int g_asks_in_prep;            /* 5F asks while its own iAP connect is being prepared */
+static int g_keep;                             /* begin() leaves what the ticks' files say */
 /* WICOME's two tables, [0] the iPhone's service, [1] Android Auto's: the names (a register of one that is there:
  * ERROR_DEFAULT) and the ports' UUIDs (a connect for one that is not there crashes the car's scp: counted) */
 static volatile int g_name[2], g_tab[2], g_fresh[2], g_crashes, g_stale, g_busy;
@@ -74,6 +81,17 @@ static const char LIST[] = "BSS_GAP_DeviceListGet error=BSS_GAP_ERROR_NONE name_
     "address_list={'02:1A:2B:3C:4D:5E','02:1A:2B:3C:4D:5F','02:1A:2B:3C:4D:60'} class_of_device_list={1,2,3} "
     "connection_list={BSS_GAP_CONNECTION_IN_RANGE,BSS_GAP_CONNECTION_SERVICE_CONNECTED,"
     "BSS_GAP_CONNECTION_SERVICE_CONNECTED} ;";
+
+/* 5F and 5E connected, and 5E alone */
+static const char LIST_BOTH[] = "BSS_GAP_DeviceListGet error=BSS_GAP_ERROR_NONE name_list={'A','B','C'} "
+    "address_list={'02:1A:2B:3C:4D:5F','02:1A:2B:3C:4D:5E','02:1A:2B:3C:4D:60'} class_of_device_list={1,2,3} "
+    "connection_list={BSS_GAP_CONNECTION_SERVICE_CONNECTED,BSS_GAP_CONNECTION_SERVICE_CONNECTED,"
+    "BSS_GAP_CONNECTION_SERVICE_CONNECTED} ;";
+static const char LIST_5E[] = "BSS_GAP_DeviceListGet error=BSS_GAP_ERROR_NONE name_list={'A','B','C'} "
+    "address_list={'02:1A:2B:3C:4D:5F','02:1A:2B:3C:4D:5E','02:1A:2B:3C:4D:60'} class_of_device_list={1,2,3} "
+    "connection_list={BSS_GAP_CONNECTION_IN_RANGE,BSS_GAP_CONNECTION_SERVICE_CONNECTED,"
+    "BSS_GAP_CONNECTION_IN_RANGE} ;";
+static const char* g_list = LIST;
 
 static void* wicome(void* arg)
 {
@@ -126,6 +144,12 @@ static void* wicome(void* arg)
         else if (strstr(m, "BSS_GAP_SppUuidDeregister")) {
             const int k = strstr(m, "'AAW'") != NULL;
             g_name[k] = g_tab[k] = g_fresh[k] = 0;
+            if (!k && g_asks_in_prep && !g_stop) {
+                static const char ask[] = "EVNT BSSService BSS_GAP_SERVICE_REQUEST name='x' address='02:1A:2B:3C:4D:5F' service='AAW' ;";
+                g_asks_in_prep = 0;
+                if (write(fd, ask, sizeof(ask) - 1) < 0)
+                    break;
+            }
             if (g_stop) {
                 g_got_dereg = 1;
                 if (g_iap_opens && !g_closed)
@@ -140,13 +164,16 @@ static void* wicome(void* arg)
             }
         } else if (strstr(m, "BSS_GAP_DeviceListGet")) {
             ++g_lists;
-            what = g_bad_list ? "BSS_GAP_DeviceListGet error=BSS_GAP_ERROR_NONE devices=3 ;" : LIST;
+            what = g_bad_list ? "BSS_GAP_DeviceListGet error=BSS_GAP_ERROR_NONE devices=3 ;" : g_list;
         } else if (strstr(m, "BSS_USPP_Connect") && strstr(m, "'IAP1'")) {
             snprintf(g_iap_call_text, sizeof(g_iap_call_text), "%.250s", m);
             g_crashes += !g_tab[0];
             g_stale += !g_fresh[0];
             g_fresh[0] = 0;
             ++g_iap_asked;
+            g_asked_5e += strstr(m, "'02:1A:2B:3C:4D:5E'") != NULL;
+            g_asked_5e_plain += strstr(m, "'021a2b3c4d5e'") != NULL;
+            g_asked_5f += strstr(m, ":5F'") || strstr(m, "5f'");
             what = g_iap_opens ? "BSS_USPP_Connect error=BSS_USPP_OK handle=8 ;"
                                : "BSS_USPP_Connect error=BSS_USPP_ERROR_DEFAULT ;";
         } else if (strstr(m, "BSS_USPP_Connect")) {
@@ -251,8 +278,19 @@ static int check(int ok, const char* what)
     return ok;
 }
 
+/* both phones ticked, nothing known about them */
+static void fresh_ticks(void)
+{
+    g_asked_5e = g_asked_5e_plain = g_asked_5f = 0;
+    if (g_keep)
+        return;
+    touch(AA_BT_TICK_DIR "/021a2b3c4d5e.on");
+    touch(AA_BT_TICK_DIR "/021a2b3c4d5f.on");
+}
+
 static void begin(const struct wl_up* up, int coded, int bad_list)
 {
+    fresh_ticks();
     g_coded = coded;
     g_bad_list = bad_list;
     g_quiet_register = g_busy = 0;
@@ -275,6 +313,7 @@ static void begin(const struct wl_up* up, int coded, int bad_list)
 /* started as at the car's start: no phone may be asked or answered yet */
 static void begin_passive(const struct wl_up* up)
 {
+    fresh_ticks();
     unlink(AA_BT_ACTIVE_FILE);
     g_coded = 0;
     g_bad_list = 0;
@@ -301,13 +340,160 @@ static void finish(void)
     alarm(0);
 }
 
-static void phone_asks(const char* address)
+static void phone_asks_for(const char* address, const char* service)
 {
     char m[200];
-    snprintf(m, sizeof(m), "EVNT BSSService BSS_GAP_SERVICE_REQUEST name='x' address='%s' service='AAW' ;", address);
+    snprintf(m, sizeof(m), "EVNT BSSService BSS_GAP_SERVICE_REQUEST name='x' address='%s' service='%s' ;", address, service);
     if (write(g_wicome_fd, m, strlen(m)) < 0)
         puts("FAIL write");
     usleep(100000);
+}
+static void phone_asks(const char* address) { phone_asks_for(address, "AAW"); }
+
+static int tick_says(const char* file, const char* text)
+{
+    char b[32] = "";
+    FILE* f = fopen(file, "r");
+    size_t n;
+    if (!f)
+        return 0;
+    n = fread(b, 1, sizeof(b) - 1, f);
+    b[n] = '\0';
+    fclose(f);
+    return !strcmp(b, text);
+}
+
+/* a request that no program came for is let down */
+static void let_down(void)
+{
+    g_request_at -= 13000;
+    aa_bt_tick();
+}
+
+/* no phone waits for its next turn */
+static void no_waits(void)
+{
+    size_t i;
+    pthread_mutex_lock(&g_m);
+    for (i = 0; i < sizeof(g_asks) / sizeof(g_asks[0]); ++i)
+        g_asks[i].next = 0;
+    pthread_mutex_unlock(&g_m);
+}
+
+/* ms from here until the iPhone (5E) has been asked for its iAP n times; 15000 = it was not */
+static long asked_after(int n)
+{
+    const long long t = now_ms();
+    return until(&g_asked_5e, n, 15000) ? (long)(now_ms() - t) : 15000;
+}
+
+/* An Android phone (5F) and an iPhone (5E), both ticked and connected */
+static int android_runs(const struct wl_up* up)
+{
+    static const char tick[] = AA_BT_TICK_DIR "/021a2b3c4d5f.on";
+    long alone[2], beside[2];
+    struct timeval old[2] = {{1000000000, 0}, {1000000000, 0}};
+    struct stat st;
+    int ok = 1, i;
+
+    g_list = LIST_5E;
+    begin(up, 0, 0);
+    touch(NBT_BT_WAIT);
+    alone[0] = asked_after(1);
+    alone[1] = asked_after(2);
+    finish();
+    unlink(NBT_BT_WAIT);
+
+    g_list = LIST_BOTH;
+    begin(up, 0, 0);
+    phone_asks("02:1A:2B:3C:4D:60");
+    ok &= check(access(AA_BT_TICK_DIR "/021a2b3c4d60.on", F_OK) != 0, "Android: no file for a phone that is not ticked");
+    phone_asks("02:1A:2B:3C:4D:5F");
+    ok &= check(tick_says(tick, "android\n"), "Android: its tick's file says so once it has asked");
+    let_down();
+    touch(NBT_BT_WAIT);
+    beside[0] = asked_after(1);
+    beside[1] = asked_after(2);
+    printf("     the iPhone asked after %ld and %ld ms alone, %ld and %ld ms beside the Android phone\n", alone[0], alone[1],
+           beside[0], beside[1]);
+    ok &= check(!g_asked_5f, "Android: not asked for the iPhone's iAP");
+    ok &= check(alone[1] < 15000 && labs(alone[0] - beside[0]) < 700 && labs(alone[1] - beside[1]) < 700,
+                "iPhone: asked beside it as if it were alone");
+    ok &= check(g_no_req_since == 0 && g_aa_req_seen, "Android: still counted as a phone that has asked");
+    finish();
+    unlink(NBT_BT_WAIT);
+
+    /* the programs start anew, days later */
+    g_keep = 1;
+    utimes(tick, old);
+    begin(up, 0, 0);
+    touch(NBT_BT_WAIT);
+    asked_after(2);
+    ok &= check(g_asked_5e == 2 && !g_asked_5f, "after a restart: the iPhone asked, the Android phone not");
+    g_list = LIST;   /* the iPhone goes */
+    until(&g_lists, g_lists + 2, 9000);
+    ok &= check(g_no_req_since != 0 && !g_asked_5f, "after a restart: connected and not asking, it still counts as a phone waited for");
+    g_list = LIST_BOTH;
+    unlink(NBT_BT_WAIT);
+    phone_asks("02:1A:2B:3C:4D:5F");
+    let_down();
+    ok &= check(!stat(tick, &st) && st.st_mtime == 1000000000, "Android: its tick's file is not written again");
+    phone_asks_for("02:1A:2B:3C:4D:5F", IAP_SERVICE);
+    ok &= check(tick_says(tick, ""), "it asks for the iPhone's iAP: no Android phone after all");
+    touch(NBT_BT_WAIT);
+    ok &= check(until(&g_asked_5f, 1, 12000), "... and it is asked for it again");
+    unlink(NBT_BT_WAIT);
+
+    /* unticked in the menu, then ticked again (the menu's file is empty) */
+    phone_asks("02:1A:2B:3C:4D:5F");
+    let_down();
+    ok &= check(tick_says(tick, "android\n"), "Android: remembered again");
+    unlink(tick);
+    phone_asks("02:1A:2B:3C:4D:5F");
+    ok &= check(access(tick, F_OK) != 0, "unticked: nothing makes the file again");
+    touch(tick);
+    i = g_asked_5f;
+    no_waits();
+    touch(NBT_BT_WAIT);
+    ok &= check(until(&g_asked_5f, i + 1, 12000), "ticked again: asked like a phone that is not known");
+    finish();
+    unlink(NBT_BT_WAIT);
+
+    /* no usable device list: the ticks alone, the addresses in two forms in turn */
+    g_keep = 0;
+    begin(up, 0, 1);
+    phone_asks("021a2b3c4d5f");
+    let_down();
+    ok &= check(tick_says(tick, "android\n"), "Android: remembered from an address without colons");
+    touch(NBT_BT_WAIT);
+    for (i = 0; i < 6; ++i) {
+        int j;
+        for (j = 0; j < 100 && (g_iap_call >= 0 || g_prep.kind); ++j) {
+            aa_bt_tick();
+            usleep(20000);
+        }
+        no_waits();
+        pthread_mutex_lock(&g_m);
+        g_list_bad = 3;
+        g_list_next = 0;
+        pthread_mutex_unlock(&g_m);
+        until(&g_iap_asked, g_iap_asked + 1, 1500);
+    }
+    ok &= check(g_asked_5e >= 2 && g_asked_5e_plain >= 2 && !g_asked_5f, "without a device list: the iPhone asked, not Android's");
+    finish();
+    unlink(NBT_BT_WAIT);
+
+    /* it asks just as the first search for its iAP is prepared */
+    g_list = LIST;
+    begin(up, 0, 0);
+    g_asks_in_prep = 1;
+    touch(NBT_BT_WAIT);
+    ok &= check(until(&g_aa_accepted, 1, 8000) && !g_asks_in_prep && !g_iap_asked && g_iap_call < 0,
+                "Android: asks during the preparation: accepted, the search does not go out");
+    finish();
+    unlink(NBT_BT_WAIT);
+    unlink(AA_BT_PHONE_FILE);
+    return ok;
 }
 
 static int runs(const struct wl_up* up)
@@ -630,6 +816,7 @@ int main(void)
     }
     mkdir(AA_BT_TICK_DIR, 0755);
     ok &= runs(&up);
+    ok &= android_runs(&up);
     puts(ok ? "ALL PASSED" : "FAILED");
     return !ok;
 }

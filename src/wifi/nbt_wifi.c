@@ -50,6 +50,7 @@
 #include "wifi_link.h"
 #include "wifi_onboard.h"
 #include "wifi_usb.h"
+#include "../android_auto/nbt_status.h"
 
 const struct wusb_id WUSB_IDS[] = {
     {0x2357, 0x011e, "RTL8821AU", 0},   /* TP-Link Archer T2U Nano (FreeBSD rtwn: RTL8821AU) */
@@ -236,6 +237,7 @@ static unsigned char g_lq[LINKQ];
 static unsigned g_lq_at, g_lq_n, g_lq_most, g_lq_dropped;   /* with g_link_m; the most and the dropped of these 30 s */
 static pthread_cond_t g_lq_c = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t g_send_m = PTHREAD_MUTEX_INITIALIZER;   /* a send in link_writer(); taken after g_link_m */
+static int g_rx_batch;   /* with g_ap_m: rx_thread is at a frame; it wakes link_writer() itself (link_wake) */
 
 static void link_send(unsigned type, const void* p, unsigned n)
 {
@@ -252,9 +254,20 @@ static void link_send(unsigned type, const void* p, unsigned n)
             g_lq_n += k;
             if (g_lq_n > g_lq_most)
                 g_lq_most = g_lq_n;
-            pthread_cond_signal(&g_lq_c);
+            if (type != WL_FRAME_TO_STACK || !g_rx_batch || g_lq_n > LINKQ / 4)
+                pthread_cond_signal(&g_lq_c);
         }
     }
+    pthread_mutex_unlock(&g_link_m);
+}
+
+/* A USB transfer holds several frames: they go to nbt_carplay in one send, as each send is work for BMW's network
+ * stack. rx_thread calls this after a transfer's last frame, and before it waits for another thread or the stick. */
+static void link_wake(void)
+{
+    pthread_mutex_lock(&g_link_m);
+    if (g_lq_n)
+        pthread_cond_signal(&g_lq_c);
     pthread_mutex_unlock(&g_link_m);
 }
 
@@ -418,6 +431,8 @@ static int ap_send(void* ctx, const unsigned char* f, unsigned n, int mgmt, int 
 {
     unsigned char b[RTWN_TX_DESC_SIZE + 2400];
     (void)ctx;
+    if (g_rx_batch)
+        link_wake();   /* the stick takes its time */
     if (g_rtw88) {
         const int hw_enc = !mgmt && (f[1] & 0x40) && g_ap.sta.hw_ccmp;
         return rtw88_nbt_tx(f, n, hw_enc);   /* rate and guard interval: the firmware's rate adaptation */
@@ -459,6 +474,34 @@ static void ap_to_stack(void* ctx, const unsigned char* eth, unsigned n)
     link_send(WL_FRAME_TO_STACK, eth, n);
 }
 
+static const char* g_chip = "";   /* the module in use, for wifi_status */
+
+/* Developer Options > Status: the module and who encrypts the phone's frames. phone: 1 connected, 0 none, -1 the access
+ * point is down. why: the chip was to do it and does not (a word or two, it stays for the later connections), or 0. An
+ * RTL8821AU does it only while it decrypts the phone's frames, ours go through it from then on (wifi_ap.h, hw_ok).
+ * One thread at a time: with a stick under g_ap_m, as ap_event is */
+static void wifi_status(int phone, const char* why)
+{
+    static struct nbt_status line = {"wifi", ""};
+    static const char *gave_up, *chip;   /* and which one: another stick may come */
+    if (why) {
+        gave_up = why;
+        chip = g_chip;
+    }
+    why = chip == g_chip ? gave_up : 0;
+    if (phone < 0)
+        nbt_status_clear(&line);
+    else if (!phone)
+        nbt_status_set(&line, "%s, no phone connected", g_chip);
+    else if (g_onboard || (g_ap.sta.hw_ccmp && (!g_ap.cfg.hw_pair || g_ap.sta.hw_ok) && !why))
+        nbt_status_set(&line, "%s, encrypts by itself", g_chip);
+    else {
+        if (!why && !hwcrypto_on())
+            why = "switched off";
+        nbt_status_set(&line, "%s, CPU encrypts%s%s", g_chip, why ? ", " : "", why ? why : "");
+    }
+}
+
 static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg)
 {
     char m[18];
@@ -484,6 +527,7 @@ static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg
             g_ap.sta.hw_ccmp = stick_key_in(&g_ap.sta);
         say("wifi: station %s joined, handshake done (ccmp=%s, ampdu-rx=%s)", mac_text(mac, m),
             g_ap.sta.hw_ccmp ? "hw" : "sw", g_ap.cfg.ampdu_rx ? "on" : "off");
+        wifi_status(1, 0);
         pthread_mutex_lock(&g_link_m);
         memcpy(g_sta_mac, mac, 6);
         g_sta_joined = 1;
@@ -491,6 +535,7 @@ static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg
         link_send(WL_STA_JOINED, mac, 6);
     } else if (ev == AP_LEFT) {
         say("wifi: station %s left (reason %u)", mac_text(mac, m), arg);
+        wifi_status(0, 0);
         pthread_mutex_lock(&g_link_m);
         g_sta_joined = 0;
         g_lease_valid = 0;
@@ -517,6 +562,7 @@ static void ap_event(void* ctx, int ev, const unsigned char mac[6], unsigned arg
             snprintf(why, sizeof(why), "%u frames in a row not decrypted by it", s->hw_failed);
         say("wifi: encryption in the stick does not work: %s (%llu decrypted by it, %llu not, %llu of them in software); in "
             "software from now on, until nbt_wifi starts again", why, s->hw_rx_taken, s->hw_rx_failed, s->sw_rx_frames);
+        wifi_status(1, "chip gave up");
     }
 }
 
@@ -572,8 +618,13 @@ static unsigned long long g_rx_transfers, g_rx_frames, g_rx_c2h;
 static void rx_frame_ex(const unsigned char* f, unsigned n, int hw_decrypted)
 {
     ++g_rx_frames;
-    pthread_mutex_lock(&g_ap_m);
+    if (pthread_mutex_trylock(&g_ap_m)) {   /* another thread is sending to the stick */
+        link_wake();
+        pthread_mutex_lock(&g_ap_m);
+    }
+    g_rx_batch = 1;
     ap_rx_ex(&g_ap, f, n, hw_decrypted);
+    g_rx_batch = 0;
     pthread_mutex_unlock(&g_ap_m);
 }
 
@@ -601,7 +652,9 @@ static void* rx_thread(void* arg)
                 break;
             at += used;
         }
+        link_wake();
     }
+    link_wake();   /* the stick went: rtw88_nbt_rx() may have had frames all the same */
     return 0;
 }
 
@@ -843,7 +896,7 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
     char m[18];
     unsigned char mac[6];
     int rc, left = 0;
-    long long next_stats = ms_now() + 30000, next_tick = 0, next_beacon = 0;
+    long long next_stats = ms_now() + 30000, next_tick = 0, next_shown = 0, next_beacon = 0;
     memset(&g_sc, 0, sizeof(g_sc));
     memset(&health, 0, sizeof(health));
     *need_exit = 0;
@@ -851,6 +904,7 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
     g_beacons_off_until = 0;
     g_rx_transfers = g_rx_frames = g_rx_c2h = 0;
     g_rtw88 = id->rtw88;
+    g_chip = id->name;
     g_usb = wusb_open();
     if (!g_usb)
         return -1;
@@ -940,6 +994,10 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
     }
     say("wifi: access point \"%s\" up on channel %u, BSSID %s, WPA2-PSK (CCMP)", cfg.ssid, cfg.channel,
         mac_text(cfg.bssid, m));
+    pthread_mutex_lock(&g_ap_m);
+    if (g_ap.sta.state != 3)   /* a phone may be quicker than this line */
+        wifi_status(0, 0);
+    pthread_mutex_unlock(&g_ap_m);
     memset(&g_up, 0, sizeof(g_up));
     g_up.channel = cfg.channel;
     memcpy(g_up.bssid, cfg.bssid, 6);
@@ -959,6 +1017,10 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
             ap_tick(&g_ap);
             if (g_sc.hwkey == RTWN_HWKEY_LEAVING && t >= g_key_next)
                 stick_key_out();
+            if (g_ap.cfg.hw_pair && g_ap.sta.state == 3 && t >= next_shown) {   /* it proves itself with the phone's frames */
+                next_shown = t + 1000;
+                wifi_status(1, 0);
+            }
             pthread_mutex_unlock(&g_ap_m);
         } else if (g_ap.sta.ba_active_mask) {
             pthread_mutex_lock(&g_ap_m);
@@ -978,7 +1040,8 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
             say("wifi: beacons on again");
         }
         if (t >= next_stats) {
-            char air[160] = "";
+            static unsigned long long link_dropped;   /* dropped, of all intervals */
+            char air[160] = "", heard[24] = "";
             unsigned most, dropped;
             next_stats = t + 30000;
             pthread_mutex_lock(&g_link_m);
@@ -990,6 +1053,8 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
                 int dbm;
                 unsigned rate, failed;
                 rtw88_nbt_stats(&dbm, &rate, &failed);
+                if (g_ap.sta.state == 3)
+                    snprintf(heard, sizeof(heard), " signal=%d", dbm);
                 snprintf(air, sizeof(air),
                          "; heard at %d dBm, sent at %u Mbit/s, %u USB fails; hw-ccmp %llu/%llu, ba %llu/%llu/%llu",
                          dbm, rate / 10, failed, g_ap.sta.hw_rx_frames, g_ap.sta.hw_tx_frames, g_ap.sta.ba_reordered,
@@ -1005,6 +1070,9 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
                 g_ap.rx_mgmt, g_ap.rx_data, g_ap.rx_other, g_rx_c2h, g_ap.sta.state == 3 ? "connected" : g_ap.sta.state ? "joining" : "none",
                 g_ap.sta.rx_frames, g_ap.sta.rx_missed, g_ap.sta.tx_frames, g_ap.sta.ps_dropped, air, (most + 1023) / 1024,
                 dropped);
+            link_dropped += dropped;
+            nbt_status_num("wifi", "lost=%llu dropped=%llu%s", (unsigned long long)g_ap.sta.rx_missed,
+                           (unsigned long long)g_ap.sta.ps_dropped + link_dropped, heard);
         }
         usleep(20000);
     }
@@ -1045,6 +1113,7 @@ static int run(const struct wifi_conf* conf, const unsigned char* fw, unsigned f
     rc = (health.usb_wedged || health.beacon_wedged) ? -1 : 0;
 out:
     pthread_mutex_lock(&g_ap_m);
+    wifi_status(-1, 0);
     ap_free(&g_ap);
     pthread_mutex_unlock(&g_ap_m);
     if (g_rtw88)
@@ -1073,6 +1142,7 @@ static void phone_left(unsigned reason)
         return;
     g_phone_ms = 0;
     say("wifi: station %s gone (reason %u)", mac_text(g_phone, m), reason);
+    wifi_status(0, 0);
     pthread_mutex_lock(&g_link_m);
     g_sta_joined = 0;
     g_lease_valid = 0;
@@ -1096,6 +1166,7 @@ static void onboard_frame(const unsigned char* f, unsigned n)
         memcpy(g_phone, f + 6, 6);
         g_phone_ms = t;
         say("wifi: station %s on the network", mac_text(g_phone, m));
+        wifi_status(1, 0);
         pthread_mutex_lock(&g_link_m);
         memcpy(g_sta_mac, g_phone, 6);
         g_sta_joined = 1;
@@ -1122,6 +1193,8 @@ static int run_onboard(const struct wifi_conf* conf)
               3600);
     say("wifi: access point \"%s\" up on channel %u, BSSID %s, the head unit's own module", conf->ssid, channel,
         mac_text(mac, m));
+    g_chip = "the car's own module";
+    wifi_status(0, 0);
     memset(&g_up, 0, sizeof(g_up));
     g_up.channel = channel;
     memcpy(g_up.bssid, mac, 6);
@@ -1141,11 +1214,13 @@ static int run_onboard(const struct wifi_conf* conf)
             next_stats = t + 30000;
             say("wifi: %llu frames in, %llu dropped (buffer full), %llu not sent; station %s", g_rx_frames, onboard_dropped(),
                 g_write_failed, g_phone_ms ? "connected" : "none");
+            nbt_status_num("wifi", "dropped=%llu", onboard_dropped() + g_write_failed);
             if (!g_rx_frames)   /* a station in this list but no frames: the interface's driver hands none to BPF */
                 onboard_stations();
         }
     }
     phone_left(3);
+    wifi_status(-1, 0);
     g_up_valid = 0;
     ap_file(0);
     reason = (unsigned char)(g_stop ? WL_DOWN_STOP : WL_DOWN_ERROR);

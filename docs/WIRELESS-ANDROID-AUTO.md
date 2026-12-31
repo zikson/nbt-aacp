@@ -35,7 +35,8 @@ Native **Wireless Android Auto** over `nbt_wifi`'s access point and `lwIP` (`one
   ([`aa_bt.c`](../src/android_auto/aa_bt.c)) offers the wireless Android Auto service
   (`4de17a00-52cb-11e6-bdf4-0800200c9a66`) on the car's Bluetooth, from the car's start and also while a phone is on the
   cable: a phone looks for it when it connects, and may not look again. A ticked phone that asks for it gets the network's
-  name and password and our address, joins the Wi-Fi and connects.
+  name and password and our address, joins the Wi-Fi and connects. From then on it is known as an Android phone (a word in
+  its tick's file) and is not asked for the iPhone's CarPlay channel any more; unticking it forgets that.
 - **Which program:** `nbt_carplay` waits for a phone. When an Android phone asks, native_service ends it and starts
   `oneplus_native --wireless-local`; the phone has 90 s to come. After the session both kinds of phone are waited for
   again. While a session runs, another phone is ignored.

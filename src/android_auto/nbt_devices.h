@@ -10,9 +10,10 @@
  *                   empty. Written by native_service only (tmp file + rename).
  *   usb/<id>.on     ticked in the menu: CarPlay / Android Auto over USB with it. Without it the device is the car's.
  *   bt/<addr>.on    ticked in the menu: wireless CarPlay / Android Auto with that phone (12 lowercase hex digits).
+ *                   "android" in it: the phone has asked for Android Auto, which no iPhone does (nbt_btlink writes it).
  *   bt-list         the car's paired phones as its Bluetooth unit sent them last (nbt_knob), one line each:
  *                   "<addr>\t<FunctionalSupport, 4 hex>\t<name>"; the same in RAM (NBT_BT_LIST_RAM).
- * The ticks are the menu's (plugin, web page); nothing here writes them. */
+ * The ticks are the menu's (plugin, web page); nothing here makes or removes them. */
 #ifndef NBT_DEVICES_H
 #define NBT_DEVICES_H
 
@@ -186,6 +187,39 @@ static inline int nbt_bt_on(const char* dir, const char* addr)
     char p[256];
     snprintf(p, sizeof(p), "%s/%s.on", dir, addr);
     return access(p, F_OK) == 0;
+}
+
+/* bt/<addr>.on says that it is an Android phone */
+static inline int nbt_bt_android(const char* dir, const char* addr)
+{
+    char p[256], w[16];
+    FILE* f;
+    snprintf(p, sizeof(p), "%s/%s.on", dir, addr);
+    f = fopen(p, "r");
+    if (!f)
+        return 0;
+    if (!fgets(w, sizeof(w), f))
+        w[0] = 0;
+    fclose(f);
+    return !strncmp(w, "android", 7);
+}
+
+/* bt/<addr>.on says so from now on (on) or not any more: 1 = written, 0 = it was so already, -1 = could not, also when
+ * the phone has been unticked meanwhile. The word goes with the tick. */
+static inline int nbt_bt_android_set(const char* dir, const char* addr, int on)
+{
+    char p[256];
+    FILE* f;
+    int ok;
+    if (nbt_bt_android(dir, addr) == on)
+        return 0;
+    snprintf(p, sizeof(p), "%s/%s.on", dir, addr);
+    f = fopen(p, "r+");
+    if (!f)
+        return -1;
+    ok = on ? fputs("android\n", f) >= 0 : ftruncate(fileno(f), 0) == 0;
+    ok = fclose(f) == 0 && ok;
+    return ok ? 1 : -1;
 }
 
 /* at least one phone is ticked for wireless */
