@@ -35,10 +35,15 @@ Native **Wireless Android Auto** over `nbt_wifi`'s access point and `lwIP` (`one
   ([`aa_bt.c`](../src/android_auto/aa_bt.c)) offers the wireless Android Auto service
   (`4de17a00-52cb-11e6-bdf4-0800200c9a66`) on the car's Bluetooth, from the car's start and also while a phone is on the
   cable: a phone looks for it when it connects, and may not look again. A ticked phone that asks for it gets the network's
-  name and password and our address, joins the Wi-Fi and connects.
+  name and password and our address, joins the Wi-Fi and connects. From then on it is known as an Android phone (a word in
+  its tick's file) and is not asked for the iPhone's CarPlay channel any more; unticking it forgets that.
+  A phone that asks while iDrive still starts is connected at once and told where to go as soon as iDrive is ready. When
+  the connect fails, the service is offered anew after 1.5 s (three times in a row at most, then every 30 s as before).
 - **Which program:** `nbt_carplay` waits for a phone. When an Android phone asks, native_service ends it and starts
   `oneplus_native --wireless-local`; the phone has 90 s to come. After the session both kinds of phone are waited for
   again. While a session runs, another phone is ignored.
+- **Wi-Fi lost:** after 15 s without a word from the phone the session ends, and its connection is given up at once: the
+  next one is waited for right away.
 - `oneplus_native` listens on TCP port `5277` (standard Wireless AA) **and** probes `<leased_phone_ip>:5277` (Android Auto's built-in Developer Settings -> *Start head unit server*).
 - Once connected, it runs `nbt_video_capture_run()` over TCP with full NBT integration: hardware-decoded 1280×720 H.264 video (`nbt_decoder`), 48 kHz F3 audio, car microphone, iDrive controller (`nbt_knob`), car GPS, and cluster/HUD navigation (`nbt_cluster`).
 

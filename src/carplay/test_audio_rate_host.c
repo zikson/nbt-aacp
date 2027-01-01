@@ -16,6 +16,13 @@
  * 48 kHz stream into the 44.1 kHz mix is the converter's output and nothing else; a stream that changes its rate and
  * back is exact again; the prompt output's conversion is clean.
  */
+/* "Larger sound packages" (LARGE_FILE), without the file */
+#include <string.h>
+#include <unistd.h>
+static int g_large;
+static int access_or(const char* p, int m) { return strstr(p, "/audio-large-packages") ? (g_large ? 0 : -1) : access(p, m); }
+#define access(p, m) access_or(p, m)
+#define NBT_STATUS_DIR "/tmp/nbt-cp-audio-status"   /* nbt_status.h */
 #include "cp_audio.c"
 #include "hq_resample.h"   /* (cp_audio.c has it since 2026-12-13; here for the converter checks) */
 
@@ -612,6 +619,49 @@ static void prompt_rate_checks(void)
     g_prompt.h = g_main.h = 0;
 }
 
+/* 16. "Larger sound packages": f3 only, the usual ones if the input refuses them */
+static char g_sizes[200];
+static unsigned g_refuse_bytes;
+static int size_open(void** h, const struct a2i_config* c)
+{
+    static int one;
+    const size_t at = strlen(g_sizes);
+    snprintf(g_sizes + at, sizeof(g_sizes) - at, "%s%ux%u", at ? " " : "", (unsigned)c->buffer_bytes, (unsigned)c->buffers);
+    if (c->buffer_bytes == g_refuse_bytes)
+        return 5;
+    *h = &one;
+    return 0;
+}
+static int main_opens(const char* endpoint, int large, unsigned refuse, const char* asked)
+{
+    g_a2i.open = size_open;
+    g_large = large;
+    g_refuse_bytes = refuse;
+    g_sizes[0] = 0;
+    g_main.h = 0;
+    snprintf(g_main.endpoint, sizeof(g_main.endpoint), "%s", endpoint);
+    return !out_open(&g_main) && !strcmp(g_sizes, asked);
+}
+static void large_checks(void)
+{
+    fresh(MULTI_RATE);
+    check(main_opens("input_multich_0", 0, 0, "4096x11") && g_main.package_ms == 5, "unticked: f3 with 11 x 4096, asked once, as before");
+    check(!main_opens("input_multich_0", 0, 4096, "") && !strcmp(g_sizes, "4096x11 4096x3"), "... refused: 3 x 4096, as before");
+    check(main_opens("input_multich_0", 1, 0, "8192x6") && g_main.package_ms == 11 && g_main.buffers == 6 &&
+              strstr(g_status.text, "6 x 8192 bytes, 8 channels"), "ticked: f3 with 6 x 8192");
+    check(main_opens("input_multich_0", 1, 8192, "8192x6 4096x11") && g_main.package_ms == 5 && g_main.buffers == 11 &&
+              strstr(g_status.text, "11 x 4096 bytes, 8 channels"), "... refused: 11 x 4096");
+    check(main_opens("input_stereo_1", 1, 0, "4096x3") && g_main.package_ms == 21, "ticked: f6 as before");
+    g_sizes[0] = 0;
+    snprintf(g_prompt.endpoint, sizeof(g_prompt.endpoint), "input_stereo_3");
+    check(!out_open(&g_prompt) && !strcmp(g_sizes, "4096x3") && g_prompt.package_ms == 23, "ticked: the prompt output as before");
+    g_large = 0;
+    nbt_status_clear(&g_status);
+    rmdir(NBT_STATUS_DIR);
+    g_a2i.open = 0;
+    g_prompt.h = g_main.h = 0;
+}
+
 int main(void)
 {
     static const double tones[] = {1000, 5000, 10000, 15000, 18000};
@@ -721,6 +771,7 @@ int main(void)
     crossover_checks();
     converted_checks();
     prompt_rate_checks();
+    large_checks();
 
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

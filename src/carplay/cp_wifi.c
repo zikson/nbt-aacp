@@ -170,7 +170,7 @@ static void frame_in(const unsigned char* f, unsigned n)
 static void* run(void* arg)
 {
     static struct wl_reader r;
-    unsigned char b[4096];
+    static unsigned char b[16384];   /* what nbt_wifi sends at once */
     int said = 0;
     (void)arg;
     const char* path = getenv("NBT_WIFI_SOCKET") ? getenv("NBT_WIFI_SOCKET") : WIFI_LINK_PATH;   /* tests */
