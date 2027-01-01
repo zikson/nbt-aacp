@@ -75,6 +75,16 @@ int main() {
     check("a phone's tick",n==1&&b[0].on&&has(pkg+"/bt/0123456789ab.on")&&!has(pkg+"/bt/0123456789zz.on"));
     btSet("0123456789ab",false);
     check("and off",!has(pkg+"/bt/0123456789ab.on"));
+    // nbt_btlink writes a word into the tick's file (nbt_devices.h)
+    btSet("0123456789ab",true);put(pkg+"/bt/0123456789ab.on","android\n");
+    n=btList(b,kMaxBt);
+    check("a tick with a word in it is one",n==1&&b[0].on);
+    btSet("0123456789ab",false);btSet("0123456789ab",true);
+    struct stat st;
+    check("off and on again: the word is gone",!stat((pkg+"/bt/0123456789ab.on").c_str(),&st)&&!st.st_size);
+    put(pkg+"/bt/0123456789ab.on","android\n");
+    untickAll();
+    check("reset with the word: no tick, no folder",!has(pkg+"/bt"));
 
     usbSet("R58M123",true);btSet("0123456789ab",true);usbMark("R58M123",true);
     untickAll();

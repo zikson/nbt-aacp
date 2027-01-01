@@ -33,6 +33,7 @@
 #include "cp_tel.h"
 #include "hq_resample.h"
 #include "../remote/sound_tap.h"
+#include "../android_auto/nbt_status.h"
 
 /* The mix rate (2026-12-09). The main output on input_multich_0 (f3) only takes 44.1 kHz, and the iPhone sends music
  * and prompts at 44.1 kHz when both rates are offered (car 2026-12-08, iPhone 15, iOS 27.2: audioFormat 2048 on
@@ -1035,7 +1036,10 @@ void audio_feedback(struct bp* streams, unsigned long long ntp)
  * 2 on (stereo: 2 / 3), and its layout with the first write. BMW's 2014 software plays f3 from 0 / 1, its 2013 software
  * from 2 on, where we sent zeros until 2026-12-27: no sound. Only the first program to open that input is heard: it is
  * opened at the session start and kept open, and nbt_knob asks for f3 only once /fs/ram3/nbt-aa-out-open says so. The
- * mix runs at this output's rate (g_rate, above). The car accepted f3 on 2026-11-18 (no OE coding). */
+ * mix runs at this output's rate (g_rate, above). The car accepted f3 on 2026-11-18 (no OE coding).
+ * With LARGE_FILE (Developer Options > Larger sound packages, off by default) 6 packages of 8192 bytes, 86 a second
+ * instead of 172 and the same reserve, as aa_media_out.cpp; looked at when the output opens, 11 x 4096 if refused. */
+#define LARGE_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/audio-large-packages"
 #define MULTI_RATE 44100
 #define MULTI_CHANNELS 8
 #define MULTI_STEREO 0xb0100800u   /* write flags: stereo, 44.1 kHz; the library keeps them for the later writes */
@@ -1063,8 +1067,9 @@ static double g_duck = 1.0;
 /* "Music volume during navigation" (nav-volume in the package, percent, none = 25; read by audio_gain_poll) */
 #define DUCK_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/nav-volume"
 static volatile int g_duck_percent = 25;
+static struct nbt_status g_status = {"sound", ""};   /* the main output, for Developer Options > Status */
 
-static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
+static int out_open_with(struct out* o, unsigned bytes, unsigned buffers, unsigned stereo_rate)
 {
     struct a2i_config c;
     int r;
@@ -1077,7 +1082,7 @@ static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
     c.direction = 0;
     c.one = 1;
     c.buffers = buffers;
-    c.buffer_bytes = 4096;
+    c.buffer_bytes = bytes;
     c.channels = o->multich ? MULTI_CHANNELS : 2;
     c.bytes_per_sample = 2;
     c.rate = o->rate;
@@ -1090,15 +1095,18 @@ static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
     o->last_write = 0;
     r = g_a2i.open(&o->h, &c);
     if (r || !o->h) {
-        say("audio: %s output %s (%u x 4096 bytes, %u ch %u Hz): open failed (%d %s)", o->name, o->endpoint, buffers,
-            c.channels, o->rate, r, g_a2i.error ? g_a2i.error(r) : "");
+        say("audio: %s output %s (%u x %u bytes, %u ch %u Hz): open failed (%d %s)", o->name, o->endpoint, buffers,
+            bytes, c.channels, o->rate, r, g_a2i.error ? g_a2i.error(r) : "");
         o->h = 0;
         return -1;
     }
-    o->package_ms = 4096 / o->frame_bytes * 1000 / o->rate;
+    o->package_ms = bytes / o->frame_bytes * 1000 / o->rate;
     if (o->package_ms < 1)
         o->package_ms = 1;
-    say("audio: %s output %s open (%u x 4096 bytes, %u ch %u Hz)", o->name, o->endpoint, buffers, c.channels, o->rate);
+    say("audio: %s output %s open (%u x %u bytes, %u ch %u Hz)", o->name, o->endpoint, buffers, bytes, c.channels, o->rate);
+    if (o == &g_main)
+        nbt_status_set(&g_status, "%s, %u x %u bytes, %u channels", o->multich ? "Automatic (f3)" : "Legacy (f6)", buffers,
+                       bytes, c.channels);
     return 0;
 }
 
@@ -1108,11 +1116,14 @@ static int out_open_with(struct out* o, unsigned buffers, unsigned stereo_rate)
  * F15. 48 kHz as before if the input refuses it. */
 static int out_open(struct out* o)
 {
-    if (strstr(o->endpoint, "multich"))   /* f3, see above */
-        return out_open_with(o, 11, MULTI_RATE) && out_open_with(o, 3, MULTI_RATE) ? -1 : 0;
-    if (o == &g_prompt && RATE != STEREO_RATE && out_open_with(o, 3, (unsigned)RATE) == 0)
+    if (strstr(o->endpoint, "multich")) {   /* f3, see above */
+        if (access(LARGE_FILE, F_OK) == 0 && out_open_with(o, 8192, 6, MULTI_RATE) == 0)
+            return 0;
+        return out_open_with(o, 4096, 11, MULTI_RATE) && out_open_with(o, 4096, 3, MULTI_RATE) ? -1 : 0;
+    }
+    if (o == &g_prompt && RATE != STEREO_RATE && out_open_with(o, 4096, 3, (unsigned)RATE) == 0)
         return 0;
-    return out_open_with(o, 3, STEREO_RATE);
+    return out_open_with(o, 4096, 3, STEREO_RATE);
 }
 
 static void out_close(struct out* o)
@@ -1122,6 +1133,8 @@ static void out_close(struct out* o)
         o->h = 0;
         say("audio: %s output closed", o->name);
     }
+    if (o == &g_main)
+        nbt_status_clear(&g_status);
 }
 
 static void clamp(int* v)
@@ -1686,6 +1699,7 @@ static void* main_thread(void* arg)
             sleep_ms(20);
         }
         if (ms_now() >= next) {
+            unsigned long long dry, cut;
             int i;
             next = ms_now() + 30000;
             pthread_mutex_lock(&g_m);
@@ -1693,7 +1707,10 @@ static void* main_thread(void* arg)
                 if (g_q[i].in)
                     say("audio: %s: in %llu out %llu queued %u dry %llu dropped %llu frames", g_q[i].name,
                         g_q[i].in, g_q[i].out, g_q[i].count, g_q[i].dry, g_q[i].dropped);
+            dry = g_q[Q_MEDIA].dry;
+            cut = g_q[Q_MEDIA].dropped;
             pthread_mutex_unlock(&g_m);
+            nbt_status_num("sound", "dry=%llu cut=%llu", dry, cut);   /* for nbt_perf (nbt_status.h) */
         }
     }
     return 0;

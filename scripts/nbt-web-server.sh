@@ -5,11 +5,14 @@
 # ticked or unticked, or the settings are reset (no argument), and by boot.sh (boot). It makes what runs fit the files, one
 # at a time, so the last change wins.
 # nbt_remote --service only waits for a connection (no CPU); what it needs of the car it opens while somebody is connected.
+# local test build: no core files from anything started here
+ulimit -c 0
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-web-server
 LOG=/fs/ram3/nbt-web-server.log
 LOCK=/fs/ram3/nbt-web-server.lock
+test -e $P/core-files || ulimit -c 0       # as in boot.sh; the plugin starts this script by itself too
 running() { pidin -p nbt_remote arg 2>/dev/null | grep -q nbt_remote; }
 
 if test "$1" = boot; then sleep 30; fi     # the head unit has enough to do at its start

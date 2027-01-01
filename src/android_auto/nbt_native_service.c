@@ -46,6 +46,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include "nbt_devices.h"
+#include "slog_mark.h"
 
 #define RUNTIME_DIR "/fs/ram3/nbt-aa-native"
 #define CARPLAY_HOLD RUNTIME_DIR "/carplay.go"   /* nbt_carplay --hold: iDrive is up */
@@ -1387,6 +1388,53 @@ static void btlink_passive(void)
     unlink(NBT_AA_PHONE);
 }
 
+/* "MARKER HMIReady" in the system log. Read directly; sloginfo only where that does not work, and every 5 s to be sure */
+static int hmi_ready(void)
+{
+    static const char mark[] = "MARKER HMIReady";
+    static struct slog_mark log;
+    static int direct;   /* 0 not tried, 1 reads /dev/slog, -1 cannot */
+    static long long next;
+    if (!direct) {
+        direct = slog_mark_open(&log, "/dev/slog") ? -1 : 1;
+        next = direct > 0 ? ms() + 5000 : 0;
+    }
+    if (direct > 0) {
+        const int r = slog_mark_seen(&log, mark);
+        if (r > 0) {
+            slog_mark_close(&log);
+            return 1;
+        }
+        if (r < 0) {
+            direct = -1;
+            slog_mark_close(&log);
+            next = 0;
+        }
+        if (direct < 0)
+            printf("[native] the system log cannot be read directly (errno %d): sloginfo\n", errno);
+    }
+    if (ms() < next)
+        return 0;
+    if (system("sloginfo 2>/dev/null | grep -q 'MARKER HMIReady'") == 0) {
+        if (direct > 0)
+            printf("[native] HMIReady found by sloginfo, not by reading the log\n");
+        slog_mark_close(&log);
+        return 1;
+    }
+    next = ms() + (direct > 0 ? 5000 : 500);
+    return 0;
+}
+
+/* while the car starts: may nbt_btlink take an Android phone's request already? (NBT_BTLINK_EARLY) */
+static void btlink_early(int on)
+{
+    int fd;
+    if (!on)
+        unlink(NBT_BTLINK_EARLY);
+    else if (access(NBT_BTLINK_EARLY, F_OK) && (fd = open(NBT_BTLINK_EARLY, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0)
+        close(fd);
+}
+
 /* the phone of the Android Auto session about to start ("": unknown), for what aa_cryptor_mbedtls.cpp keeps about each one.
  * Not for a log: people post those */
 static void phone_key(const char* id)
@@ -1935,6 +1983,7 @@ int main(int argc, char** argv)
     /* Start nbt_btlink early in passive mode so AAW UUID is registered in WICOME SDP as soon as BT boots
      * (even before HMIReady, or while on USB), preventing Samsung/One UI SDP cache misses. */
     unlink(NBT_BTLINK_ACTIVE);
+    btlink_early(0);
     btlink_up();
 
     /* decoder mode at boot (car 2026-11-18): with the phone already plugged in, nbt_decoder started ~19 s after boot
@@ -1956,20 +2005,24 @@ int main(int argc, char** argv)
                 grace = v;
             fclose(f);
         }
-        while (!stopping && ms() < 60000 && system("sloginfo 2>/dev/null | grep -q 'MARKER HMIReady'") != 0) {
-            report("waiting_for_hmi", session);
+        for (; !stopping && ms() < 60000 && !hmi_ready(); ++polls) {
+            if (polls % 3 == 0)
+                report("waiting_for_hmi", session);
             /* an iPhone plugged in (most boots): its USB part now (mode switch, the car's iPod handlers, NCM), the
              * rest held until nbt_decoder runs below; looked for every 2 s, once per service start (find_phone: only
              * one ticked for USB) */
-            if (g_carplay && !session && !gate && polls++ % 4 == 0) {
+            if (g_carplay && !session && !gate && polls % 10 == 0) {
+                int wireless;
                 type = find_phone(&bus, &device);
+                wireless = type != PHONE_CARPLAY && g_local_wifi && g_stick_present && local_source(type);
+                btlink_early(wireless);
                 if (type == PHONE_CARPLAY) {
                     unlink(CARPLAY_HOLD);
                     carplay = carplay_spawn(0, g_dmode_sharp, dmode_want60, ++session, CARPLAY_HOLD);
-                } else if (g_local_wifi && g_stick_present && local_source(type))
+                } else if (wireless)
                     nbt_wifi_up(&wifi);
             }
-            usleep(500000);
+            usleep(200000);
         }
         {
             const int seen = ms() < 60000;   /* the wait above ended by HMIReady, not by its cap */
@@ -1992,6 +2045,8 @@ int main(int argc, char** argv)
         if (!decoder_ready(&ndec, ndargv, 0))
             printf("[native] nbt_decoder not ready after its start: again with the first session\n");
     }
+
+    btlink_early(0);   /* from here on local_wifi_up() says it */
 
     /* ---- one Android Auto session per loop pass ---- */
     while (!stopping && alive(&lease)) {
@@ -2085,8 +2140,9 @@ int main(int argc, char** argv)
                 }
                 report("draining", session);
                 end(&capture);
-                unlink(NBT_AA_PHONE);
-                if (!stopping)
+                logt("local wireless AA: session %u is over\n", session);
+                /* the file gone: the phone had come, and may be back at once, as an iPhone below */
+                if (unlink(NBT_AA_PHONE) == 0 && !stopping)
                     sleep(2);
                 continue;
             }

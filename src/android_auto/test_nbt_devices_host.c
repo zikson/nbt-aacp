@@ -106,6 +106,15 @@ int main(void)
     check("bt: another file is no tick", !nbt_bt_any(bt));
     touch("/tmp/nbt-tests/devices/bt/021122aabb0c.on");
     check("bt: ticked", nbt_bt_any(bt) && nbt_bt_on(bt, "021122aabb0c") && !nbt_bt_on(bt, "021122aabb0d"));
+    check("bt: a tick is no Android phone, nor is no tick", !nbt_bt_android(bt, "021122aabb0c") &&
+          !nbt_bt_android(bt, "021122aabb0d"));
+    check("bt: an Android phone, written once", nbt_bt_android_set(bt, "021122aabb0c", 1) == 1 &&
+          nbt_bt_android(bt, "021122aabb0c") && nbt_bt_android_set(bt, "021122aabb0c", 1) == 0);
+    check("bt: still ticked", nbt_bt_any(bt) && nbt_bt_on(bt, "021122aabb0c"));
+    check("bt: none after all", nbt_bt_android_set(bt, "021122aabb0c", 0) == 1 && !nbt_bt_android(bt, "021122aabb0c") &&
+          nbt_bt_on(bt, "021122aabb0c") && nbt_bt_android_set(bt, "021122aabb0c", 0) == 0);
+    check("bt: no tick is made", nbt_bt_android_set(bt, "021122aabb0d", 1) == -1 && !nbt_bt_on(bt, "021122aabb0d") &&
+          nbt_bt_android_set(bt, "021122aabb0d", 0) == 0);
 
     check("xml: name and serial", !nbt_xml_text("<info><media><name>Tom &amp; Co&apos;s</name></media><usb><serno>00AB</serno>"
                                                 "</usb></info>", "name", text, sizeof(text)) && !strcmp(text, "Tom & Co's") &&

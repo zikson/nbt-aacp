@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "cp.h"
+#include "../idrive/in_place.h"
 
 struct cp_options g_opt;
 static int g_failed, g_checks, g_writes;
@@ -86,7 +87,10 @@ static void text_file(const char* name, const char* fmt, ...)
     n = vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
     snprintf(p, sizeof(p), LOC_RAM "/%s", name);
-    file_write(p, b, (unsigned)n);
+    if (strcmp(name, "nbt-aa-gps") && strcmp(name, "nbt-aa-vehicle"))
+        file_write(p, b, (unsigned)n);
+    else   /* as the plugin: over the old text, empty lines behind a shorter one */
+        in_place(p, b, (size_t)n, sizeof(b));
 }
 
 /* s seconds at v m/s, turning w degrees a second clockwise; with or without the GPS */

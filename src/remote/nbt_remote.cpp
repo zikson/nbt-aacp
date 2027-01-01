@@ -1702,6 +1702,10 @@ void post(Conn* c, const web::Request& r) {
                 jobStart(c, Job::kReboot, "");
             }
         } else respond(c, 200, "OK", "application/json", "{\"ok\":true}", "Cache-Control: no-store\r\n");
+        if (did == menu::kMeasure) {             // as the plugin's box: one that runs already goes on, this one ends
+            const Str prog = settings::g_top + Str(RT_DIR "/slot-") + slotInUse() + "/nbt_perf";
+            if (system((prog + " </dev/null >/dev/null 2>&1 &").c_str()) != 0) say("web: %s could not be started", prog.c_str());
+        }
         if (did == menu::kWebServer) {           // it may end this program: after the answer is out
             const Str script = settings::g_top + Str(RT_DIR "/slot-") + slotInUse() + "/web-server.sh";
             if (system(("(sleep 1; " + script + ") </dev/null >/dev/null 2>&1 &").c_str()) != 0) say("web: %s could not be started", script.c_str());
