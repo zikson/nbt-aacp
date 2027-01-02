@@ -28,6 +28,9 @@ int main() {
     check("the start's give-back: a phone the car's telephone leaves it, as before", btstart::leaveAsItIs(true, false));
     check("... not while nbt_carplay waits: that phone may be a friend's (2026-12-21)", !btstart::leaveAsItIs(true, true));
     check("... no phone: given back", !btstart::leaveAsItIs(false, false) && !btstart::leaveAsItIs(false, true));
+    check("the start's phone: the ticked Android one, not an iPhone without the tick", btstart::startWithAndroid(false, 1));
+    check("... the CarPlay phone as before: ticked, no Android phone, or more than one",
+          !btstart::startWithAndroid(true, 1) && !btstart::startWithAndroid(false, 0) && !btstart::startWithAndroid(false, 2));
     check("reclaim: fires immediately when busy and idle", btstart::shouldReclaimIap(5000, 0, 0, true, true));
     check("reclaim: skipped when not busy", !btstart::shouldReclaimIap(5000, 0, 0, false, true));
     check("reclaim: skipped when BT command already running", !btstart::shouldReclaimIap(5000, 0, 0, true, false));

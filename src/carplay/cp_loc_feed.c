@@ -6,7 +6,7 @@
  * as Android Auto's); without it location_start() does nothing and every other call here answers "no".
  *   in    /fs/ram3/nbt-aa-gps       the plugin's line at each change of the car's GPS (read as Android Auto does)
  *         /fs/ram3/nbt-aa-vehicle   the plugin's latest speeds, the gear, when the GPS line was written
- *         /fs/ram3/nbt-aa-motion    nbt_knob's latest wheel counters and yaw rate from the MOST bus, while our status
+ *         /fs/ram3/nbt-aa-native/nbt-aa-motion    nbt_knob's latest wheel counters and yaw rate from the MOST bus, while our status
  *                                   file exists
  *   out   /fs/ram3/nbt-aa-location-status   what was found and what is sent, every 10 s (never a position)
  *         /fs/ram3/nbt-aa-dr   dead reckoning's learning, for iDrive's page (key=value, below), when it changes
@@ -48,7 +48,7 @@
 #endif
 #define GPS_FILE LOC_RAM "/nbt-aa-gps"
 #define VEHICLE_FILE LOC_RAM "/nbt-aa-vehicle"
-#define MOTION_FILE LOC_RAM "/nbt-aa-motion"
+#define MOTION_FILE LOC_RAM "/nbt-aa-native/nbt-aa-motion"
 #define STATUS_FILE LOC_RAM "/nbt-aa-location-status"
 #define TRACE_FILE LOC_RAM "/nbt-aa-location-sent.log"
 #define YAW_FILE LOC_RAM "/nbt-aa-location-yaw"

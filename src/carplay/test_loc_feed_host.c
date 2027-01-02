@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "cp.h"
+#include "../idrive/in_place.h"
 
 struct cp_options g_opt;
 static int g_failed, g_checks, g_writes;
@@ -86,7 +87,10 @@ static void text_file(const char* name, const char* fmt, ...)
     n = vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
     snprintf(p, sizeof(p), LOC_RAM "/%s", name);
-    file_write(p, b, (unsigned)n);
+    if (strcmp(name, "nbt-aa-gps") && strcmp(name, "nbt-aa-vehicle"))
+        file_write(p, b, (unsigned)n);
+    else   /* as the plugin: over the old text, empty lines behind a shorter one */
+        in_place(p, b, (size_t)n, sizeof(b));
 }
 
 /* s seconds at v m/s, turning w degrees a second clockwise; with or without the GPS */
@@ -108,7 +112,7 @@ static void drive(double s, double v, double w, int with_gps)
             c = (unsigned)fmod(g_car.ticks, 65535);
             sprintf(motion + strlen(motion), "r %lld %u %u\ny %lld %d\n", g_ms, c, c, g_ms, (int)(-w * 1000));
         }
-        text_file("nbt-aa-motion", "%s", motion);
+        text_file("nbt-aa-native/nbt-aa-motion", "%s", motion);
         if (with_gps && g_ms % 1000 == 0) {
             const double n = floor(fmod(360 - g_car.heading, 360) / 1.40625 + 0.5);
             text_file("nbt-aa-gps", "%d %d %d %.0f 1 0 0\n", (int)(g_car.lat * 1e7), (int)(g_car.lon * 1e7), (int)(v * 1000),
@@ -400,7 +404,7 @@ int main(int argc, char** argv)
         g_ms += i * 10000000LL;
         unlink(LOC_RAM "/nbt-aa-gps");
         unlink(LOC_RAM "/nbt-aa-vehicle");
-        unlink(LOC_RAM "/nbt-aa-motion");
+        unlink(LOC_RAM "/nbt-aa-native/nbt-aa-motion");
         unlink(LOC_RAM "/nbt-aa-location-nogps");
         unlink(LOC_RAM "/nbt-aa-location-replay");
         unlink(LOC_RAM "/nbt-aa-location-replay-factor");
@@ -410,6 +414,7 @@ int main(int argc, char** argv)
         return g_failed;
     }
     mkdir(LOC_RAM, 0755);
+    mkdir(LOC_RAM "/nbt-aa-native", 0755);
     mkdir(LOC_RAM "/kept", 0755);
     unlink(LOC_RAM "/nbt-aa-dr-reset");
     for (unsigned i = 0; i < n; ++i) {

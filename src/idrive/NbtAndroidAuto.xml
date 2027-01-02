@@ -112,6 +112,7 @@
       <raAction id="4172"/>
       <raAction id="1131"/>
       <raAction id="4404"/>
+      <raAction id="4417"/>
       <raAction id="3001"/>
       <hmiAction id="3101" target="61"/>
       <hmiAction id="4461" target="77"/>
@@ -124,6 +125,11 @@
       <hmiAction id="4473" target="34"/>
       <raAction id="4474"/>
       <hmiAction id="1089" target="56"/>
+      <!-- Status (page 90), its button to Performance (91), "Measure performance" -->
+      <hmiAction id="4531" target="90"/>
+      <hmiAction id="4530" target="91"/>
+      <raAction id="4532"/>
+      <raAction id="4533"/>
       <raAction id="3301"/>
       <raAction id="3304"/>
       <raAction id="721"/>
@@ -186,6 +192,27 @@
       <raDataModel id="1100"/>
       <raDataModel id="1101"/>
       <textIdModel id="1103" textId="163" preinst="false"/>
+      <!-- Status and Performance (pages 90, 91): the row and the title, seven grey lines (free text, English only; plugin),
+           the button; the title, the checkbox and seven grey lines -->
+      <textIdModel id="6128" textId="345" preinst="false"/>
+      <raDataModel id="6120"/>
+      <raDataModel id="6121"/>
+      <raDataModel id="6122"/>
+      <raDataModel id="6123"/>
+      <raDataModel id="6124"/>
+      <raDataModel id="6125"/>
+      <raDataModel id="6126"/>
+      <textIdModel id="6129" textId="346" preinst="false"/>
+      <textIdModel id="6130" textId="347" preinst="false"/>
+      <raBoolModel id="6131"/>
+      <raBoolModel id="6139"/>
+      <raDataModel id="6132"/>
+      <raDataModel id="6133"/>
+      <raDataModel id="6134"/>
+      <raDataModel id="6135"/>
+      <raDataModel id="6136"/>
+      <raDataModel id="6137"/>
+      <raDataModel id="6138"/>
       <!-- Dead reckoning (pages 61, 62): the row and the titles, six grey lines (free text, English only; plugin), the
            button and the question -->
       <textIdModel id="3102" textId="204" preinst="false"/>
@@ -258,6 +285,7 @@
       <textIdModel id="6068" textId="298" preinst="false"/>
       <raBoolModel id="1132"/>
       <raBoolModel id="4405"/>
+      <raBoolModel id="4418"/>
       <raBoolModel id="3002"/>
       <textIdModel id="6069" textId="299" preinst="false"/>
       <textIdModel id="6070" textId="300" preinst="false"/>
@@ -471,6 +499,10 @@
           <checkbox id="1130" action="1131" model="1132" text="Show directions in cluster / HUD"/>
           <!-- decoder.speedlimit "both": the phone map's speed limit sign; greyed out while the directions are off -->
           <checkbox id="4403" action="4404" model="4405" text="Show speed limit"/>
+          <!-- cluster-arrival, live: the Android Auto session adds the destination's metres (dest_m, dest_at) to nav.state
+               beside its eta_sec and nbt_cluster sends them with the cluster's own clock to its on-board computer
+               (cluster_arrival.hpp); greyed out while the directions are off -->
+          <checkbox id="4416" action="4417" model="4418" text="Arrival time and distance in the cluster"/>
           <!-- car-gps-on, after a reboot -->
           <checkbox id="3000" action="3001" model="3002" text="Offer CarPlay / Android Auto data from vehicle's GPS"/>
           <!-- page 61; greyed out while the car's GPS is not offered -->
@@ -492,6 +524,7 @@
         <components>
           <label id="900" model="901" text="Options marked * apply after System &gt; Reboot"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <button id="1088" action="1089" model="1090" text="Logging"/>
+          <button id="5208" action="4531" model="6128" text="Status"/>
           <!-- web-server: iDrive in the browser (nbt_remote), at once and at every boot -->
           <checkbox id="3300" action="3301" model="3302" text="Enable web interface on port 8000"/>
           <!-- ssh-server: Dropbear and its sftp-server on the same port, through nbt_remote (docs/REMOTE.md) -->
@@ -499,6 +532,35 @@
           <checkbox id="831" action="721" model="796" text="Decode picture in software *"/>
           <checkbox id="832" action="722" model="797" text="Limit display rate to 30 FPS *"/>
           <checkbox id="833" action="723" model="798" text="Show frame rate"/>
+          <!-- audio-large-packages: the sound to F3 (Playback method: Automatic) in 6 x 8192 bytes, the next time it opens -->
+          <checkbox id="5218" action="4533" model="6139" text="Larger sound packages (Automatic only)"/>
+        </components>
+      </hmiState>
+      <!-- Status: what our programs are doing, seven grey lines (plugin, every second while the page has the focus; the empty
+           ones hidden); seven at most, iDrive scrolls to rows that can be selected only. Performance: measure-perf, nbt_perf
+           runs while it is ticked; its numbers in seven more -->
+      <hmiState id="90" parentId="77" textModel="6128" text="Status">
+        <components>
+          <label id="5200" model="6120" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5201" model="6121" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5202" model="6122" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5203" model="6123" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5204" model="6124" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5205" model="6125" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5206" model="6126" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <button id="5209" action="4530" model="6129" text="Performance"/>
+        </components>
+      </hmiState>
+      <hmiState id="91" parentId="90" textModel="6130" text="Performance: % of one thread">
+        <components>
+          <checkbox id="5210" action="4532" model="6131" text="Measure performance"/>
+          <label id="5211" model="6132" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5212" model="6133" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5213" model="6134" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5214" model="6135" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5215" model="6136" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5216" model="6137" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
+          <label id="5217" model="6138" text=""><properties><property id="1" value="false"/><property id="2" value="false"/><property id="3" value="false"/></properties></label>
         </components>
       </hmiState>
       <!-- Logging (user 2026-12-07): the checkbox, then in grey whether logging runs this start, the sessions logged,

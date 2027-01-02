@@ -322,7 +322,7 @@ static void car(int speed, int yaw)
 {
     char b[200];
     unlink(LOC_RAM "/nbt-aa-vehicle");
-    unlink(LOC_RAM "/nbt-aa-motion");
+    unlink(LOC_RAM "/nbt-aa-native/nbt-aa-motion");
     text_file("nbt-aa-gps", "481173000 115166667 0 84400000 1 54540 1\n");
     if (speed) {
         snprintf(b, sizeof(b), "p %lld\ng %lld P\ns %lld 0\n", ms_now(), ms_now(), ms_now());
@@ -330,7 +330,7 @@ static void car(int speed, int yaw)
     }
     if (yaw) {
         snprintf(b, sizeof(b), "y %lld 20\n", ms_now());
-        text_file("nbt-aa-motion", b);
+        text_file("nbt-aa-native/nbt-aa-motion", b);
     }
 }
 
@@ -431,6 +431,7 @@ int main(void)
     char b[1000];
     unsetenv("NBT_CAR_GPS");
     mkdir(LOC_RAM, 0755);
+    mkdir(LOC_RAM "/nbt-aa-native", 0755);
     unlink(LOC_RAM "/nbt-aa-location-status");
     unlink(LOC_RAM "/nbt-aa-location-offset");
     car(1, 1);   /* the files there, the setting off */

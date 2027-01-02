@@ -13,7 +13,7 @@ Our places:
 
 ## Deletes and moves
 
-All of them name fixed files or folders in our places, except the four that work from a listing (marked).
+All of them name fixed files or folders in our places, except the five that work from a listing (marked).
 
 | Who | What |
 |---|---|
@@ -21,7 +21,10 @@ All of them name fixed files or folders in our places, except the four that work
 | installer: uninstall | the loader's RAM link and info (`/fs/ram3/nbt-aa-slot`, `nbt-aa-slot-info`), then **the two folders** (by design: Uninstall removes what it installed, settings and pairing included) |
 | boot.sh | flag and mode files in the runtime folder and the package folder (`a2i-shim.trying`); `logs.prev`, then `logs` renamed to `logs.prev`; `/fs/ram3/nbt-aa-logging`; its copies of `nbt_wifi`, `nbt_iapgate` and `wifi.sock` in the runtime folder |
 | restart.sh | the picture mode files in the package folder (after `cd` into it, the script stops if that fails); **snapshots beyond the newest 5 (from the glob `snapshots/restart-*.txt`)**; `service.lock` |
+| gpu-watch.sh | **its records of a graphics hang but the newest, before a new one (from the glob `freeze-[0-9]*` in the package folder)** |
 | native_service | its runtime files and FIFOs (relative names, its folder is `/fs/ram3/nbt-aa-native`), `/fs/ram3/nbt-aa-*` state files; **logs over their limit (`log_limit`: once half of `/fs/ram3` is used, 6 MB in its folder and 2 MB for `/fs/ram3/nbt-*.log`; 10 MB in the persistent `logs`): the biggest is shortened; only files with `.log` in the name** |
+| nbt_perf (Measure performance only) | in RAM `/fs/ram3/nbt-aa-perf.lock` and its files in `/fs/ram3/nbt-aa-status`; its log `perf.log` in the runtime folder or the package's `logs`, renamed to `perf.log.1` at 256 KB |
+| nbt_wifi, nbt_decoder, nbt_carplay, oneplus_native: what the page Status shows | files with fixed names in `/fs/ram3/nbt-aa-status` (`nbt_status.h`), through `.tmp` + rename |
 | plugin (in HmiMain3D) | settings files (fixed names) on a tick or "Reset values", and nbt_wifi's `wifi.ap` when wireless or the head unit's own Wi-Fi is switched off; the slot file and a slot's mark; `/fs/ram3/nbt-aa-*` request and state files |
 | nbt_wifi (local wireless mode) | its socket `/fs/ram3/nbt-aa-native/wifi.sock` (a stale one at its start); writes `wifi.psk` (a made passphrase) and `wifi.ap` (its network, when it changed) in the package folder through `.tmp` + rename |
 | nbt_knob, nbt_decoder, nbt_carplay, oneplus_native, decode_runner, nbt_reset | `/fs/ram3/nbt-*` files by name; nbt_knob also `panel-at-start`, `decoder.panelsize`, `decoder.panelpage2`, `decoder.altoverlay` in the package folder (the cluster's overlay menu); oneplus_native also `aa-chacha20-phones` there through `.tmp` + rename (16 lines at most, only when what it knows about a phone changes); nbt_reset the running slot's mark |
@@ -46,12 +49,20 @@ and prints the others.
 | boot.sh | `nbt_wifi`, `nbt_iapgate`, `nbt_btlink` (ours, by name: those a killed native_service left), and with a stale `service.lock` also the service's other programs (ours) |
 | **nbt_carplay** (`cp_usb.c`, `end_ipod_handlers`) | **the car's own iPod handler of the connected iPhone**: processes whose command line has `-dipod` and the iPhone's `busno=` / `devno=`, SIGTERM, SIGKILL after 3 s; only when the iPhone was plugged in before and those handlers hold its USB interfaces, so CarPlay can use them. The one stock process our code stops |
 
+**nbt_perf** ("Measure performance", off by default) stops nothing and changes nothing: every 5 s it reads the CPU times of
+our programs and of **three of the car's own**, NavigationMapViewer_NV, NavNBTHighController and HmiMain3D, and the idle time
+from the process manager (`/proc/<pid>/as` opened `O_RDONLY`, `DCMD_PROC_INFO` and `DCMD_PROC_TIDSTATUS`). To find them it asks for
+every process's program name (`DCMD_PROC_MAPDEBUG_BASE`) at its start, and at most every 30 s when one is gone. No control
+command, no signal, none of their memory. The page Status asks with signal 0 whether one of our programs still exists;
+nothing is sent.
+
 Never: natp, io-nme, HmiMain3D, WalServer or any other stock process (docs/DEVELOPMENT.md, safety rules).
 
 **nbt_btlink** (the same mode, only while a phone is ticked for wireless) registers two services with the car's Bluetooth
 stack (memory only, taken back when it ends; the car's own registrations are not touched, and the iPhone's service is
 registered only when wireless starts, so a car coded for its own comes first) and opens links to phones ticked for wireless only. It never closes the
-stack (`BSS_GAP_Close`).
+stack (`BSS_GAP_Close`). It writes one word into a phone's tick file (`bt/<address>.on`, our folder), once: that the phone has
+asked for Android Auto.
 
 **nbt_iapgate** (local wireless mode, docs/WIRELESS-LOCAL-WIFI.md) stops no process but **refuses stock processes the
 iPhone's Bluetooth iAP channel**: registered in front of `/dev/IAP1` (process manager, memory only), it answers an open
@@ -66,4 +77,5 @@ stopped (or killed), `/dev/IAP1` is BMW's alone again.
 | boot.sh (Maintain Bluetooth on only) | `ln -sP` of our shim as `/opt/speech/lib/liba2i_client.so`: a process manager link, in memory until the next restart; the file on flash is not touched |
 | aa_loader (in HmiMain3D) | the link `/fs/ram3/nbt-aa-slot` to the running slot (process manager, memory) |
 | nbt_reset (Reboot) | UDS 11 01 (reset) to the head unit's own diagnostic server |
+| nbt_knob (by default: Suggested Appearance on Automatic) | at most three MOST requests in its run, at least 10 s apart, the first once its link has been up for 2 s: Get of the day / night function (C31) of the function block 05/00, without data, to the address the MOST server's registry gives for it. None when the registry has no 05/00, none once the car has sent a value, none with Always Light or Always Dark. A read: no registration, nothing set, nothing written on the car. The signal the car sends by itself is only listened to. In RAM, in our places: `/fs/ram3/nbt-aa-daynight-car` (nbt_knob, the signal), and from the plugin, as before, `/fs/ram3/nbt-aa-night` and `/fs/ram3/nbt-aa-headlights` |
 | nbt_hwvideo (old hardware video path) | commands to the display manager device (`/dev/DisplayManager:0`), no file |

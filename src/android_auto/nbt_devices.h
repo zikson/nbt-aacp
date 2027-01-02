@@ -10,9 +10,10 @@
  *                   empty. Written by native_service only (tmp file + rename).
  *   usb/<id>.on     ticked in the menu: CarPlay / Android Auto over USB with it. Without it the device is the car's.
  *   bt/<addr>.on    ticked in the menu: wireless CarPlay / Android Auto with that phone (12 lowercase hex digits).
+ *                   "android" in it: the phone has asked for Android Auto, which no iPhone does (nbt_btlink writes it).
  *   bt-list         the car's paired phones as its Bluetooth unit sent them last (nbt_knob), one line each:
  *                   "<addr>\t<FunctionalSupport, 4 hex>\t<name>"; the same in RAM (NBT_BT_LIST_RAM).
- * The ticks are the menu's (plugin, web page); nothing here writes them. */
+ * The ticks are the menu's (plugin, web page); nothing here makes or removes them. */
 #ifndef NBT_DEVICES_H
 #define NBT_DEVICES_H
 
@@ -35,6 +36,9 @@
  * where AAW is registered for Samsung/One UI pairing and reconnect discovery without opening iAP1. Passive only from its
  * start on: native_service ends it when wireless stops, and starts it again */
 #define NBT_BTLINK_ACTIVE "/fs/ram3/nbt-btlink-active"
+/* there while the car starts and wireless is what comes after it (native_service, until iDrive is ready): nbt_btlink, still
+ * passive, takes an Android phone's request at once and keeps its link open, nothing said, until it is active */
+#define NBT_BTLINK_EARLY "/fs/ram3/nbt-btlink-early"
 #define NBT_USB_ID_MAX 64
 #define NBT_NAME_MAX 64
 
@@ -188,26 +192,84 @@ static inline int nbt_bt_on(const char* dir, const char* addr)
     return access(p, F_OK) == 0;
 }
 
+/* bt/<addr>.on says that it is an Android phone */
+static inline int nbt_bt_android(const char* dir, const char* addr)
+{
+    char p[256], w[16];
+    FILE* f;
+    snprintf(p, sizeof(p), "%s/%s.on", dir, addr);
+    f = fopen(p, "r");
+    if (!f)
+        return 0;
+    if (!fgets(w, sizeof(w), f))
+        w[0] = 0;
+    fclose(f);
+    return !strncmp(w, "android", 7);
+}
+
+/* bt/<addr>.on says so from now on (on) or not any more: 1 = written, 0 = it was so already, -1 = could not, also when
+ * the phone has been unticked meanwhile. The word goes with the tick. */
+static inline int nbt_bt_android_set(const char* dir, const char* addr, int on)
+{
+    char p[256];
+    FILE* f;
+    int ok;
+    if (nbt_bt_android(dir, addr) == on)
+        return 0;
+    snprintf(p, sizeof(p), "%s/%s.on", dir, addr);
+    f = fopen(p, "r+");
+    if (!f)
+        return -1;
+    ok = on ? fputs("android\n", f) >= 0 : ftruncate(fileno(f), 0) == 0;
+    ok = fclose(f) == 0 && ok;
+    return ok ? 1 : -1;
+}
+
+/* the next <addr>.on of an open bt folder: 1 and its address (13 bytes), 0 = no more */
+static inline int nbt_bt_next(DIR* d, char* addr)
+{
+    struct dirent* e;
+    while ((e = readdir(d)) != 0) {
+        char t[16];
+        if (strlen(e->d_name) != 15 || strcmp(e->d_name + 12, ".on"))
+            continue;
+        memcpy(t, e->d_name, 12);
+        t[12] = 0;
+        if (nbt_bt_hex(t, addr) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* at least one phone is ticked for wireless */
 static inline int nbt_bt_any(const char* dir)
 {
     DIR* d = opendir(dir);
-    struct dirent* e;
-    int any = 0;
     char a[13];
+    int any;
     if (!d)
         return 0;
-    while (!any && (e = readdir(d)) != 0) {
-        const size_t n = strlen(e->d_name);
-        char t[16];
-        if (n != 15 || strcmp(e->d_name + 12, ".on"))
-            continue;
-        memcpy(t, e->d_name, 12);
-        t[12] = 0;
-        any = nbt_bt_hex(t, a) == 0;
-    }
+    any = nbt_bt_next(d, a);
     closedir(d);
     return any;
+}
+
+/* how many Android phones are ticked for wireless; addr (13 bytes): the last one found, "" for none */
+static inline int nbt_bt_androids(const char* dir, char* addr)
+{
+    DIR* d = opendir(dir);
+    char a[13];
+    int n = 0;
+    addr[0] = 0;
+    if (!d)
+        return 0;
+    while (nbt_bt_next(d, a))
+        if (nbt_bt_android(dir, a)) {
+            memcpy(addr, a, 13);
+            ++n;
+        }
+    closedir(d);
+    return n;
 }
 
 /* the text between <tag> and </tag> of the car's info.xml for an iPod / iPhone (/fs/ipod0/.FS_info./info.xml, car

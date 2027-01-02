@@ -54,6 +54,7 @@
 #include <unistd.h>
 #include "psa/crypto.h"
 #include "../android_auto/nbt_devices.h"
+#include "../android_auto/nbt_status.h"
 #include "cp.h"
 #include "cp_lockdown.h"
 #include "cp_mdns.h"
@@ -846,6 +847,7 @@ over:
     audio_stop();
     location_end();
     usb_close(&g_usb);
+    nbt_status_remove("phone");   /* cp_screen.c's */
     say("nbt_carplay: over");
     return r ? 1 : 0;
 }

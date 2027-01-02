@@ -300,8 +300,13 @@ after 500 m. CarPlay works with it over the cable and wirelessly. Not tested yet
 | --- | --- | --- |
 | `nbt-aa-gps` | the plugin, at each change of the car's GPS | the line Android Auto uses: latitude, longitude x 1e7, speed mm/s (-1 unknown), heading x 1e6, has heading, altitude cm, has altitude |
 | `nbt-aa-vehicle` | the plugin, at each change (`src/idrive/vehicle_feed.hpp`) | one record a line, times are CLOCK_MONOTONIC ms: `p <ms>` the GPS line was written, `g <ms> <P/R/N/D/?>` the gear (`driving.gear`), `s <ms> <mm/s>` the last 16 changes of `driving.speedActual`. A file of its own, so Android Auto's line stays as it is |
-| `nbt-aa-motion` | nbt_knob, 5 times a second while nbt_carplay runs (`src/android_auto/knob/motion_feed.hpp`) | the last 1.5 s heard on the MOST bus (and the last direction), at most 25 a second of each: `f` / `r <ms> <left> <right>` wheel counters front / rear, `d <ms> <1 forward, 2 reverse>`, `y <ms> <millidegrees/s>` the yaw rate |
+| `nbt-aa-native/nbt-aa-motion` | nbt_knob, 5 times a second while nbt_carplay or an Android Auto session with the car's GPS runs (`src/android_auto/knob/motion_feed.hpp`) | the last 1.5 s heard on the MOST bus (and the last direction), at most 25 a second of each: `f` / `r <ms> <left> <right>` wheel counters front / rear, `d <ms> <1 forward, 2 reverse>`, `y <ms> <millidegrees/s>` the yaw rate; for Android Auto only, `n <ms> <latitude x 1e7> <longitude x 1e7> <cm/s> <heading> <DOP x 10>` the GPS receiver's position |
 | `nbt-aa-location-status` | nbt_carplay, every 10 s | what was found and what is sent, never a position; also in nbt_carplay's log once a minute |
+| `nbt-aa-track-status` | the Android Auto session, every 10 s | where the position comes from (GPS receiver, wheels and yaw rate, BMW's navigation), how much is learned, never a position; also as `AA_GPS` in its log when that changes |
+
+The plugin writes its two files over themselves (`src/idrive/in_place.h`): one write for the whole text, empty lines at the
+end when the text before was longer. A new file and a rename for each value, as until 2026-12-31, gave `/fs/ram3` a new time
+stamp, and nbt_knob reads the whole directory again at each.
 
 The MOST messages are FBlock 05/00 Status CA1, CA2, 626, 22C and 624, from 3002 (the test car: the wheels and the yaw
 rate 10 times a second each, 626 only when it changes, no 22C). The wheel counters are two
@@ -455,7 +460,8 @@ apart from the other, rejected identifications. `src/carplay/test_loc_feed_host.
 full-speed link, a read that times out staying with the stack, odd completion statuses logged, `usb_close()`.
 `src/carplay/test_tcpseq_host.c` checks which part of a multiplexor TCP segment is new (repeats, overlaps, gaps, wrap).
 `src/idrive/test_dr_page_host.cpp` checks the page's lines. `src/idrive/test_vehicle_feed_host.cpp` and
-`src/android_auto/knob/test_motion_feed_host.cpp` check the two files' writers.
+`src/android_auto/knob/test_motion_feed_host.cpp` check the two files' writers, the first also `in_place.h`: a reader all the
+time through 30000 changes sees whole texts only, and the directory gets no new time stamp.
 
 ## Notes
 

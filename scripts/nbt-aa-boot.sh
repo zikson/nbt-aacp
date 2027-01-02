@@ -7,11 +7,19 @@
 # ($P), shared by both slots. By hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/slot-a/boot.sh
 # Hardware video path (VideoApp, car-proven 2026-11-07), iDrive controller (nbt_knob), RAM only at runtime.
 # Disable everything: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled (the loader then loads no plugin either)
+# local test build: no cores, the microphone on, sound writer at its default priority 21
+ulimit -c 0
+export NBT_MIC=1
+export NBT_A2I_PRIO=21
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
 case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-aa-native
 LOG=/fs/ram3/nbt-aa-boot.log
 exec >> $LOG 2>&1
+# No core file of a program of ours that crashes: BMW's collector on /proc/dumper restarted the head unit 20 to 30 s
+# after one of a program it doesn't know (car 2026-11, another Android Auto port). Everything started from here inherits
+# it. For looking into a crash: touch $P/core-files, and expect that restart.
+test -e $P/core-files || ulimit -c 0
 echo "=== boot.sh `date` (programs from $S)"
 # the version in use first (user 2026-12-07: every log says what is being debugged); native_service puts it at the top
 # of each program's log too (NBT_AA_VERSION, NBT_AA_SLOT below)
@@ -228,6 +236,14 @@ if test -e $P/web-server -o -e $P/ssh-server && test -f $S/web-server.sh; then
   echo 'web server: on'
 fi
 
+# "Measure performance" (Developer Options > Status > Performance; measure-perf in the package, off by default): nbt_perf reads
+# the CPU use of our programs and of BMW's map and iDrive while the box is ticked, and ends by itself when it is not. One at a
+# time: one still running from the start before goes on, this one ends
+if test -e $P/measure-perf -a -f $S/nbt_perf; then
+  (sleep 30; exec $S/nbt_perf) </dev/null >/dev/null 2>&1 &
+  echo 'measure performance: on'
+fi
+
 # optional passive MOST trace of the cluster graphics terminal (FBlock 0x82) right after the start, when the NBT creates
 # its drawing instances (touch $P/trace-most; writes $L/most-boot-82.txt, 4 minutes, observe only)
 if test -e $P/trace-most -a -x $R/nbt_knob; then
@@ -248,6 +264,7 @@ fi
 # 2026-12-07: CarPlay's logs were never copied); not with persistent logging, which has them in $L already.
 (
   last=''
+  n=0
   while test -e $R/service.lock -o -z "$last"; do
     s=`cat /fs/ram3/nbt-aa-state 2>/dev/null | tr '\n' ' '`
     if test "$s" != "$last"; then
@@ -257,6 +274,8 @@ fi
       tail -1000 /fs/ram3/nbt-aa-plugin.log > $L/nbt-aa-plugin.log 2>/dev/null
       if test -z "$NBT_AA_LOG_DIR"; then
         cp $R/native.log $L/ 2>/dev/null
+        # Measure performance; the phones' Bluetooth (why a phone came late is in no other log)
+        for f in perf.log perf.log.1 btlink.log; do test -f $R/$f && cp $R/$f $L/; done
         for k in capture decoder hwvideo carplay nbt_decoder; do
           f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
           if test -n "$f"; then cp $f $L/$k-last.log; fi
@@ -265,6 +284,12 @@ fi
       tail -200 $R/knob.log > $L/knob-tail.log 2>/dev/null
       tail -100 /fs/ram3/nbt-cluster.log > $L/cluster-tail.log 2>/dev/null
       sloginfo 2>/dev/null | grep -e DisplayManagerScreen -e nvideocapture -e 'WindowVisible' -e 'zorder' -e 'NVRM' -e watchdog -e nme -e Nme -e NME -e udio | tail -60 > $L/slog-tail.txt
+    fi
+    # perf.log grows by a line every 30 s while the state stays "running": once a minute
+    n=$((n + 1))
+    if test $n -ge 12; then
+      n=0
+      if test -z "$NBT_AA_LOG_DIR" -a $R/perf.log -nt $L/perf.log; then cp $R/perf.log $L/; fi
     fi
     sleep 5
   done

@@ -30,6 +30,11 @@ inline bool leaveAsItIs(bool connected, bool waits) { return connected && !waits
 inline long long firstRound(bool sessionEnded) { return sessionEnded ? kRoundMs : kFirstMs; }
 // from the selection set to the connect: the car's own connecting first, unless nbt_carplay waits for it
 inline long long connectAfter(bool waits) { return waits ? 1000 : 5000; }
+// a start with nothing of CarPlay's left over: the ticked Android phone is connected instead of the last CarPlay phone,
+// when that one is not ticked for wireless and there is one such Android phone. An absent iPhone was asked for at every
+// start while the car's Bluetooth should have found the phone that was there
+inline bool startWithAndroid(bool carPlayTicked, int androids) { return !carPlayTicked && androids == 1; }
+const long long kAndroidMs = 25000;   // ... this long after nbt_knob's start: the car connects it by itself first
 // /dev/IAP1 is held busy by io-fs-media while nbt_carplay waits: cycle Bluetooth audio (profile 3) once rate-limited
 inline bool shouldReclaimIap(long long now, long long nextMs, int tries, bool busy, bool idle) {
     return busy && idle && tries < kReclaimMaxTries && now >= nextMs;

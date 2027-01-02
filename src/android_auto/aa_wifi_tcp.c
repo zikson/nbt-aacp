@@ -116,6 +116,14 @@ int aa_tcp_transfer(void* context, int input, unsigned char* data, unsigned* siz
     }
 }
 
+/* the session is over: a read that still waits for the phone ends now (nbt_capture_wake) */
+void aa_tcp_wake(void* context)
+{
+    const int fd = *(int*)context;
+    if (fd >= 0)
+        lwip_shutdown(fd, SHUT_RDWR);
+}
+
 void aa_tcp_close(int fd)
 {
     if (fd >= 0)

@@ -48,7 +48,8 @@ The logs live in RAM (`/fs/ram3`): a reboot clears them, so read them before reb
   it): copies taken whenever the service's state changes, and with System > Developer Options > Logging > Enable persistent logging the
   session programs' logs themselves (`carplay-N.log`, `nbt_decoder-N.log`, `capture-N.log`, ...) and native.log;
 - `/var/dump`: the head unit's own crash files (a crashed program's `.core`, `sloginfo_<program>.txt` = the whole
-  system log at that moment, the watchdog's `wd_err_x86_<pid>.log`), e.g. after a restart:
+  system log at that moment, the watchdog's `wd_err_x86_<pid>.log`). Our programs write none since 2026-12-31 (a core file
+  can restart the head unit); `core-files` in the package folder brings them back at the next start. E.g. after a restart:
 ```
 %CAR% "ls -l /var/dump"
 ```
@@ -77,6 +78,34 @@ It groups processes, it does not name them: the HMI and everything this project 
 in `interaction`, system services such as `io-nme` (the decoder) most likely in `System`. Compare the **Total** of the
 10 s column, taken in the same situation (same screen, video running, phone connected for a minute), for example with the
 hardware decoder on and off.
+
+### Measure performance
+
+By program: System > Developer Options > Status > Performance > **Measure performance**, then drive or stand with the
+phone's picture on the screen. The page shows the last 60 s with the picture. The log is `/fs/ram3/nbt-aa-native/perf.log`
+(persistent logging: in `NbtAndroidAutoRT/logs`), "Save diagnostic logs" takes it. One line sums up 30 s:
+
+```
+up=110 case=picture secs=30 all=50.0 idle=50.0 ours=60.0 session=10.0 decoder=10.0 ... map=10.0 nav=10.0 idrive=10.0 thread=5.0 tid=1 dry=2 cut=0 free=212
+```
+
+| Column | What |
+| --- | --- |
+| `up` | seconds since the head unit started |
+| `case` | `picture`: the phone's picture was on the screen; `other`: it was not; `changed`: nothing counted. 30 s with both are two lines |
+| `secs` | seconds counted. A 5 s step in which the screen changed counts for neither case |
+| `all`, `idle` | % of the whole CPU |
+| `ours` | our programs together, % of **one** CPU thread; the CPU has two, together 200 |
+| `session`, `decoder`, `wifi`, `service`, `knob`, `cluster`, `perf` | the same for each: Android Auto's or CarPlay's session, nbt_decoder, nbt_wifi, native_service, nbt_knob, nbt_cluster and the measuring itself |
+| `map`, `nav`, `idrive` | BMW's map, navigation and iDrive (our plugin runs in it), % of one CPU thread |
+| `thread`, `tid` | the session's busiest thread |
+| `pics`, `slow` | pictures shown per second; ms the slowest took to decode |
+| `dry`, `cut`, `gap` | how often the phone's sound ran empty; sound frames dropped; ms, the longest between two sound packages |
+| `lost`, `dropped`, `signal` | Wi-Fi stick: frames that never came, frames not sent on, dBm |
+| `free` | MB of memory |
+
+What is not known is left out (`gap` with CarPlay: only Android Auto's sound output measures it). The camera's picture over
+the phone's still counts as `picture`.
 
 ## MOST trace
 
